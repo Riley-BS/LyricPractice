@@ -44,6 +44,28 @@ namespace LyricPractice
 
         static string HexColor(Color c) => ColorUtility.ToHtmlStringRGB(c);
 
+        // Wraps player text in a TMP noparse block so '<' or '>' in lyrics and song
+        // names show as normal text and do not change the text style.
+        static string NoParse(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            return "<noparse>" + text.Replace("</noparse>", "<\\/noparse>") + "</noparse>";
+        }
+
+        static string TruncateText(string s, int maxChars)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length <= maxChars) return s ?? "";
+            int cut = maxChars;
+            if (cut > 0 && char.IsHighSurrogate(s[cut - 1])) cut--;
+            return s.Substring(0, cut);
+        }
+
+        static bool IsFinite(float f) => !float.IsNaN(f) && !float.IsInfinity(f);
+
+        static bool IsFinite(Vector3 v) => IsFinite(v.x) && IsFinite(v.y) && IsFinite(v.z);
+
+        static bool IsFinite(Quaternion q) => IsFinite(q.x) && IsFinite(q.y) && IsFinite(q.z) && IsFinite(q.w);
+
         class Row
         {
             public TextMeshProUGUI text;
@@ -96,10 +118,13 @@ namespace LyricPractice
         static Vector3 grabOffset;
         static Quaternion grabRot;
 
+        static bool panelTriggerSeen = false;
+
         // Free bar drag state: follows the controller ray every frame.
         static bool barDragging = false;
         static VRController barController;
         static bool barTriggerSeen = false;
+        static float barDragStart = 0f;
 
         static float lastWatchTime = -100f;
         static float lastDeactivateTime = -100f;
@@ -174,7 +199,7 @@ namespace LyricPractice
                 var c = all[i];
                 if (c == null) continue;
                 var go = c.gameObject;
-                if (go == null || !go.activeInHierarchy) continue;
+                if (go == null || !go.activeInHierarchy || !c.isActiveAndEnabled) continue;
                 return c;
             }
             return null;
@@ -406,7 +431,7 @@ namespace LyricPractice
         static string RowLabel(string plain, float time, bool selected)
         {
             // Keep the time indented from the list edge so it is never clipped.
-            return (selected ? ">  " : "   ") + "<color=#" + HexColor(Dim(ColorTime)) + ">" + LyricsUtil.FormatTime(time) + "</color>   " + plain;
+            return (selected ? ">  " : "   ") + "<color=#" + HexColor(Dim(ColorTime)) + ">" + LyricsUtil.FormatTime(time) + "</color>   " + NoParse(plain);
         }
 
         static string FlattenText(string text)
@@ -443,6 +468,31 @@ namespace LyricPractice
 
         public static void Show(string songName, string songAuthor, List<LyricLine> lines, bool hasLyrics, string folder, PracticeViewController controller)
         {
+            try
+            {
+                ShowCore(songName, songAuthor, lines, hasLyrics, folder, controller);
+            }
+            catch (Exception e)
+            {
+                // Do not leave a half-built panel behind: reset everything so the
+                // watcher can open it again on a later frame.
+                Plugin.Log?.Error("Could not build the lyrics panel: " + e);
+                try { Hide(); } catch { }
+            }
+        }
+
+        static bool SavedPoseUsable(Vector3 pos, Quaternion rot, Camera camera)
+        {
+            if (!IsFinite(pos) || !IsFinite(rot)) return false;
+            if (camera == null) return true;
+            Vector3 d = pos - camera.transform.position;
+            float depth = Vector3.Dot(d, camera.transform.forward);
+            float dist = d.magnitude;
+            return depth > 0.2f && dist > 0.25f && dist < 9f;
+        }
+
+        static void ShowCore(string songName, string songAuthor, List<LyricLine> lines, bool hasLyrics, string folder, PracticeViewController controller)
+        {
             Hide();
 
             thisSongName = songName ?? "";
@@ -474,10 +524,19 @@ namespace LyricPractice
             string placeSource = "default";
             if (settings.moved)
             {
-                position = new Vector3(settings.posX, settings.posY, settings.posZ);
-                rotation = Quaternion.Euler(settings.rotX, settings.rotY, settings.rotZ);
-                placed = true;
-                placeSource = "saved";
+                Vector3 savedPos = new Vector3(settings.posX, settings.posY, settings.posZ);
+                Quaternion savedRot = Quaternion.Euler(settings.rotX, settings.rotY, settings.rotZ);
+                if (SavedPoseUsable(savedPos, savedRot, camera))
+                {
+                    position = savedPos;
+                    rotation = savedRot;
+                    placed = true;
+                    placeSource = "saved";
+                }
+                else
+                {
+                    Plugin.Log?.Warn("Saved panel position is not usable, using auto placement");
+                }
             }
             if (!placed && controller != null && camera != null)
             {
@@ -605,8 +664,8 @@ namespace LyricPractice
             headerText.raycastTarget = false;
 
             string songLine = string.IsNullOrEmpty(thisSongName) ? "Tap a line for start time" : FlattenText(thisSongName);
-            if (songLine.Length > 24) songLine = songLine.Substring(0, 21) + "...";
-            songText = CreateText(screenTransform, songLine, 3.7f, new Vector2(0f, 28.8f), new Vector2(88f, 4.8f),
+            if (songLine.Length > 24) songLine = TruncateText(songLine, 21) + "...";
+            songText = CreateText(screenTransform, NoParse(songLine), 3.7f, new Vector2(0f, 28.8f), new Vector2(88f, 4.8f),
                                   ColorSong, TextAlignmentOptions.Left, false, false);
 
             // Thin neon lines: one under the title, one above the button row.
@@ -641,7 +700,7 @@ namespace LyricPractice
                     if (line.startTime < 0f)
                     {
                         // Plain lyrics: show the text, no jump possible.
-                        AddRow(content, "   " + FlattenText(line.text), 4.2f, ColorMuted, false, 0f, "");
+                        AddRow(content, "   " + NoParse(FlattenText(line.text)), 4.2f, ColorMuted, false, 0f, "");
                         continue;
                     }
                     float lineTime = line.startTime;
@@ -657,6 +716,8 @@ namespace LyricPractice
             // Horizontal waveform bar across the bottom: drag it to select the start time.
             waveTexture = WaveTex.MakeWaveTexture();
             var barRaw = CreateRaw(screenTransform, "PreviewBar", waveTexture, true);
+            float waveBright = Brightness * 0.66f;
+            barRaw.color = new Color(waveBright, waveBright, waveBright, 1f);
             barRect = barRaw.rectTransform;
             barRect.anchoredPosition = new Vector2(0f, -19.6f);
             barRect.sizeDelta = new Vector2(88f, 13.4f);
@@ -713,9 +774,11 @@ namespace LyricPractice
             CancelDownload();
             panelDragging = false;
             dragController = null;
+            panelTriggerSeen = false;
             barDragging = false;
             barController = null;
             barTriggerSeen = false;
+            barDragStart = 0f;
             if (previewPlaying && thisController != null)
             {
                 var player = thisController._songPreviewPlayer;
@@ -1146,8 +1209,10 @@ namespace LyricPractice
                 // Follow the start time of the base practice mode (its slider).
                 SetWaveTime(startNow, 0.04f);
             }
-            // Animate the waveform at about 20 frames per second.
-            if (waveTexture != null && wave.Ready && now - waveRedrawLast >= 0.05f)
+            // Animate at 20 frames per second while a preview plays, and at 4 frames
+            // per second when idle, to save CPU and battery.
+            float redrawInterval = previewPlaying ? 0.05f : 0.25f;
+            if (waveTexture != null && wave.Ready && now - waveRedrawLast >= redrawInterval)
             {
                 waveRedrawLast = now;
                 waveAnimPhase = now;
@@ -1202,6 +1267,7 @@ namespace LyricPractice
             {
                 var req = request;
                 request = null;
+                try { req.Abort(); } catch { }
                 try { req.Dispose(); } catch { }
             }
             downloading = false;
@@ -1217,9 +1283,10 @@ namespace LyricPractice
             }
             string url = LyricsUtil.BuildLrclibSearchUrl(thisSongName, thisSongAuthor);
             Plugin.Log?.Info("Requesting lyrics: " + url);
+            UnityWebRequest req = null;
             try
             {
-                var req = UnityWebRequest.Get(url);
+                req = UnityWebRequest.Get(url);
                 if (req == null)
                 {
                     SetStatus("Could not start the download.");
@@ -1233,6 +1300,15 @@ namespace LyricPractice
             }
             catch (Exception e)
             {
+                // Clear the state, otherwise every later click would return early
+                // because 'downloading' stayed true.
+                if (req != null)
+                {
+                    try { req.Abort(); } catch { }
+                    try { req.Dispose(); } catch { }
+                }
+                if (request == req) request = null;
+                downloading = false;
                 SetStatus("Could not start the download.");
                 Plugin.Log?.Warn("Download start failed: " + e.Message);
             }
@@ -1242,10 +1318,22 @@ namespace LyricPractice
         {
             if (!downloading || request == null) return;
             var req = request;
-            if (!req.isDone) return;
+            bool done;
+            try { done = req.isDone; } catch { done = true; }
+            if (!done) return;
 
-            bool ok = req.result == UnityWebRequest.Result.Success;
-            string body = ok ? req.downloadHandler.text : null;
+            bool ok = false;
+            string body = null;
+            try
+            {
+                ok = req.result == UnityWebRequest.Result.Success;
+                if (ok && req.downloadHandler != null) body = req.downloadHandler.text;
+            }
+            catch (Exception e)
+            {
+                ok = false;
+                Plugin.Log?.Warn("Download result read failed: " + e.Message);
+            }
             try { req.Dispose(); } catch { }
             request = null;
             downloading = false;
@@ -1344,6 +1432,7 @@ namespace LyricPractice
             barController = null;
             barDragging = false;
             barTriggerSeen = false;
+            barDragStart = Time.unscaledTime;
             if (barRect != null)
             {
                 barController = CurrentVrController();
@@ -1379,6 +1468,14 @@ namespace LyricPractice
                 Plugin.Log?.Info("Preview bar drag end (trigger released)");
                 return;
             }
+            // Safety: if no trigger press is seen shortly after the pointer down,
+            // stop the free drag so it cannot stay active by itself.
+            if (!barTriggerSeen && Time.unscaledTime - barDragStart > 0.4f)
+            {
+                barDragging = false;
+                barController = null;
+                return;
+            }
             Transform anchor = barController.viewAnchorTransform;
             if (anchor == null)
             {
@@ -1405,6 +1502,7 @@ namespace LyricPractice
             barDragging = false;
             barController = null;
             barTriggerSeen = false;
+            barDragStart = 0f;
             Plugin.Log?.Info("Preview bar drag end");
         }
 
@@ -1422,6 +1520,7 @@ namespace LyricPractice
             grabRot = Quaternion.Inverse(anchor.rotation) * screenT.rotation;
             dragController = vrController;
             panelDragging = true;
+            panelTriggerSeen = vrController.triggerValue > 0.5f;
             Plugin.Log?.Info("Panel grab started");
         }
 
@@ -1430,6 +1529,7 @@ namespace LyricPractice
             if (!panelDragging) return;
             panelDragging = false;
             dragController = null;
+            panelTriggerSeen = false;
             SavePanelPose();
             SetStatus("Panel position saved.");
         }
@@ -1441,6 +1541,15 @@ namespace LyricPractice
             {
                 panelDragging = false;
                 dragController = null;
+                panelTriggerSeen = false;
+                return;
+            }
+            float trigger = dragController.triggerValue;
+            if (trigger > 0.5f) panelTriggerSeen = true;
+            if (panelTriggerSeen && trigger < 0.15f)
+            {
+                // The trigger was released but the pointer-up event was missed.
+                EndPanelDrag();
                 return;
             }
             Transform anchor = dragController.viewAnchorTransform;

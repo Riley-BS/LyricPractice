@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -94,9 +95,13 @@ void watchPracticeMenu();
 }
 
 void LyricPractice::DownloadPoller::Update() {
-    lyricpractice::updatePanelDrag();
-    lyricpractice::updateBarDragFromRay();
-    lyricpractice::pollLyricsDownload();
+    try {
+        lyricpractice::updatePanelDrag();
+        lyricpractice::updateBarDragFromRay();
+        lyricpractice::pollLyricsDownload();
+    } catch (...) {
+        // Never let a C++ exception escape into Unity's Update callback.
+    }
 }
 
 // Sits on the panel background and starts a grab when the player presses it.
@@ -162,12 +167,22 @@ public:
 DEFINE_TYPE(LyricPractice, PracticeWatcher);
 
 void LyricPractice::PracticeWatcher::Update() {
-    lyricpractice::watchPracticeMenu();
+    try {
+        lyricpractice::watchPracticeMenu();
+    } catch (...) {
+        // Never let a C++ exception escape into Unity's Update callback.
+    }
 }
 
 namespace lyricpractice {
 
 namespace {
+
+// SafePtrUnity::ptr() throws when the object is dead. Check first and return null.
+template <typename T>
+T* alive(SafePtrUnity<T>& ptr) {
+    return ptr ? ptr.ptr() : nullptr;
+}
 
 SessionInfo gInfo;
 bool gActive = false;
@@ -196,8 +211,10 @@ bool gDownloading = false;
 // Panel grab state.
 bool gDragging = false;
 UnityW<GlobalNamespace::VRController> gDragController;
+bool gPanelTriggerSeen = false;
 UnityEngine::Vector3 gGrabOffset;
 UnityEngine::Quaternion gGrabRot;
+float gBarDragStart = 0.0f;
 
 // Beatmap preview data ("map") and its texture.
 struct MapNote {
@@ -330,10 +347,50 @@ struct LyricRow {
 std::vector<LyricRow> gRows;
 int gSelectedRow = -1;
 
+// Wraps player text in a TMP noparse block so '<' or '>' in lyrics and song names
+// show as normal text and do not change the text style.
+std::string noParse(const std::string& text) {
+    const std::string closeTag = "</noparse>";
+    std::string safe;
+    safe.reserve(text.size());
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t found = text.find(closeTag, pos);
+        if (found == std::string::npos) {
+            safe.append(text, pos, std::string::npos);
+            break;
+        }
+        safe.append(text, pos, found - pos);
+        safe += "<\\/noparse>";
+        pos = found + closeTag.size();
+    }
+    return "<noparse>" + safe + "</noparse>";
+}
+
+// Cuts UTF-8 text to at most maxBytes without cutting inside a character.
+std::string truncateUtf8(const std::string& text, size_t maxBytes) {
+    if (text.size() <= maxBytes) return text;
+    size_t cut = maxBytes;
+    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) --cut;
+    return text.substr(0, cut);
+}
+
+bool parseSettingFloat(const std::string& value, float& out) {
+    if (value.empty()) return false;
+    char* end = nullptr;
+    float parsed = std::strtof(value.c_str(), &end);
+    if (end == value.c_str()) return false;
+    while (end && *end != '\0' && (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')) ++end;
+    if (end && *end != '\0') return false;
+    if (!std::isfinite(parsed)) return false;
+    out = parsed;
+    return true;
+}
+
 std::string rowLabel(const std::string& plain, float time, bool selected) {
     // Keep the time indented from the list edge so it is never clipped.
     std::string label = selected ? ">  " : "   ";
-    label += "<color=#" + hexColor(dim(kColorTime)) + ">" + formatTime(time) + "</color>   " + plain;
+    label += "<color=#" + hexColor(dim(kColorTime)) + ">" + formatTime(time) + "</color>   " + noParse(plain);
     return label;
 }
 
@@ -414,7 +471,10 @@ void cancelDownload() {
         auto* req = gRequest.ptr();
         gRequest = nullptr;
         if (req) {
-            req->Dispose();
+            try {
+                req->Dispose();
+            } catch (...) {
+            }
         }
     }
     gDownloading = false;
@@ -430,16 +490,22 @@ void startDownload() {
     std::string url = buildLrclibSearchUrl(gSongName, gSongAuthor);
     PaperLogger.info("Requesting lyrics: {}", url);
 
-    auto* request = UnityEngine::Networking::UnityWebRequest::Get(StringW(url));
-    if (!request) {
+    try {
+        auto* request = UnityEngine::Networking::UnityWebRequest::Get(StringW(url));
+        if (!request) {
+            setStatus("Could not start the download.");
+            return;
+        }
+        request->set_timeout(15);
+        gRequest = request;
+        gDownloading = true;
+        setStatus("Downloading lyrics...");
+        request->SendWebRequest();
+    } catch (...) {
+        cancelDownload();
         setStatus("Could not start the download.");
-        return;
+        PaperLogger.warn("Download start failed");
     }
-    request->set_timeout(15);
-    gRequest = request;
-    gDownloading = true;
-    setStatus("Downloading lyrics...");
-    request->SendWebRequest();
 }
 
 void rebuildPanel(const std::vector<LyricLine>& lines, const std::string& status) {
@@ -448,7 +514,7 @@ void rebuildPanel(const std::vector<LyricLine>& lines, const std::string& status
     std::string songName = gSongName;
     std::string songAuthor = gSongAuthor;
     std::string folder = gSongFolder;
-    auto* controller = static_cast<GlobalNamespace::PracticeViewController*>(gController);
+    auto* controller = alive(gController);
     showPracticeMenuLyrics(songName, songAuthor, linesCopy, true, folder, controller);
     setStatus(status);
 }
@@ -847,7 +913,7 @@ void setMapTime(float time, bool force) {
 }
 
 void startPracticeFromPanel() {
-    auto* controller = static_cast<GlobalNamespace::PracticeViewController*>(gController);
+    auto* controller = alive(gController);
     if (!controller) {
         setStatus("Practice menu not open.");
         return;
@@ -1367,7 +1433,7 @@ void stopPreviewPlayback(bool fade) {
 }
 
 void togglePreviewPlayback() {
-    auto* controller = static_cast<GlobalNamespace::PracticeViewController*>(gController);
+    auto* controller = alive(gController);
     if (!controller) {
         setStatus("Practice menu not open.");
         return;
@@ -1393,8 +1459,8 @@ void togglePreviewPlayback() {
 
 void pollPreview() {
     pollWaveform();
-    if (!gController) return;
-    auto* controller = static_cast<GlobalNamespace::PracticeViewController*>(gController);
+    auto* controller = alive(gController);
+    if (!controller) return;
     auto* settings = controller->____practiceSettings;
     float startNow = settings ? settings->get_startSongTime() : 0.0f;
     float now = UnityEngine::Time::get_time();
@@ -1426,8 +1492,10 @@ void pollPreview() {
         // Follow the start time of the base practice mode (its slider).
         setWaveTime(startNow, 0.04f);
     }
-    // Animate the waveform at about 20 frames per second.
-    if (gMapTexture && gWaveReady && now - gWaveRedrawLast >= 0.05f) {
+    // Animate at 20 frames per second while a preview plays, and at 4 frames per
+    // second when idle, to save CPU and battery.
+    float redrawInterval = gPreviewPlaying ? 0.05f : 0.25f;
+    if (gMapTexture && gWaveReady && now - gWaveRedrawLast >= redrawInterval) {
         gWaveRedrawLast = now;
         gWaveAnimPhase = now;
         drawWaveTexture();
@@ -1436,11 +1504,9 @@ void pollPreview() {
 
 // Turns a pointer event on the preview bar into a song time and seeks there.
 void applyBarPointer(UnityEngine::EventSystems::PointerEventData* eventData) {
-    auto* controller = static_cast<GlobalNamespace::PracticeViewController*>(gController);
-    if (!controller || !eventData) return;
-    if (!gBarRect) return;
-    auto* rectTransform = gBarRect.ptr();
-    if (!rectTransform) return;
+    auto* controller = alive(gController);
+    auto* rectTransform = alive(gBarRect);
+    if (!controller || !eventData || !rectTransform) return;
     auto camW = eventData->get_pressEventCamera();
     if (!camW) camW = eventData->get_enterEventCamera();
     UnityEngine::Camera* cam = nullptr;
@@ -1490,6 +1556,11 @@ void beginPanelDrag() {
     gGrabRot = UnityEngine::Quaternion::op_Multiply(UnityEngine::Quaternion::Inverse(anchorRot),
                                                    screenTransform->get_rotation());
     gDragController = vrController;
+    gPanelTriggerSeen = false;
+    if (vrController) {
+        float trigger = vrController->get_triggerValue();
+        gPanelTriggerSeen = trigger > 0.5f;
+    }
     gDragging = true;
     PaperLogger.info("Panel grab started");
 }
@@ -1498,6 +1569,7 @@ void endPanelDrag() {
     if (!gDragging) return;
     gDragging = false;
     gDragController = nullptr;
+    gPanelTriggerSeen = false;
     savePanelPose();
     setStatus("Panel position saved.");
 }
@@ -1507,6 +1579,14 @@ void updatePanelDrag() {
     if (!gScreen || !gDragController) {
         gDragging = false;
         gDragController = nullptr;
+        gPanelTriggerSeen = false;
+        return;
+    }
+    float trigger = gDragController->get_triggerValue();
+    if (trigger > 0.5f) gPanelTriggerSeen = true;
+    if (gPanelTriggerSeen && trigger < 0.15f) {
+        // The trigger was released but the pointer-up event was missed.
+        endPanelDrag();
         return;
     }
     auto anchor = gDragController->_viewAnchorTransform;
@@ -1538,6 +1618,7 @@ void beginBarDrag(UnityEngine::EventSystems::PointerEventData* eventData) {
     gBarController = nullptr;
     gBarDragging = false;
     gBarTriggerSeen = false;
+    gBarDragStart = UnityEngine::Time::get_unscaledTime();
     if (gBarRect) {
         auto eventSystem = UnityEngine::EventSystems::EventSystem::get_current();
         if (eventSystem) {
@@ -1563,11 +1644,12 @@ void updateBarDrag(UnityEngine::EventSystems::PointerEventData* eventData) {
 // move the playhead (and the base practice time) to that point.
 void updateBarDragFromRay() {
     if (!gBarDragging) return;
-    auto* controller = static_cast<GlobalNamespace::PracticeViewController*>(gController);
-    auto* rectTransform = gBarRect.ptr();
+    auto* controller = alive(gController);
+    auto* rectTransform = alive(gBarRect);
     if (!controller || !rectTransform || !gBarController) {
         gBarDragging = false;
         gBarController = nullptr;
+        gBarTriggerSeen = false;
         return;
     }
     float trigger = gBarController->get_triggerValue();
@@ -1577,6 +1659,13 @@ void updateBarDragFromRay() {
         gBarController = nullptr;
         gBarTriggerSeen = false;
         PaperLogger.info("Preview bar drag end (trigger released)");
+        return;
+    }
+    // Safety: if no trigger press is seen shortly after the pointer down, stop
+    // the free drag so it cannot stay active by itself.
+    if (!gBarTriggerSeen && UnityEngine::Time::get_unscaledTime() - gBarDragStart > 0.4f) {
+        gBarDragging = false;
+        gBarController = nullptr;
         return;
     }
     auto anchor = gBarController->_viewAnchorTransform;
@@ -1616,6 +1705,7 @@ void endBarDrag(UnityEngine::EventSystems::PointerEventData* eventData) {
     gBarDragging = false;
     gBarController = nullptr;
     gBarTriggerSeen = false;
+    gBarDragStart = 0.0f;
     PaperLogger.info("Preview bar drag end");
 }
 
@@ -1625,6 +1715,10 @@ void setPracticeMenuOpener(PracticeMenuOpener opener) {
 
 void setPracticeMenuActive(bool active) {
     gPracticeMenuActive = active;
+}
+
+void setPracticeMenuController(GlobalNamespace::PracticeViewController* controller) {
+    if (controller) gLastController = controller;
 }
 
 void initPracticeWatcher() {
@@ -1643,7 +1737,14 @@ void initPracticeWatcher() {
 // hide it when the practice menu is not active or a song is running, and open
 // it again if the practice menu is active but the panel is gone.
 void watchPracticeMenu() {
-    if (!gSettings.enabled) return;
+    if (gPanelVisible && !gScreen) {
+        PaperLogger.info("Practice watcher: panel object is gone, resetting panel state");
+        hidePracticeMenuLyrics();
+    }
+    if (!gSettings.enabled) {
+        if (gPanelVisible) hidePracticeMenuLyrics();
+        return;
+    }
     float now = UnityEngine::Time::get_time();
     if (now - gLastWatchTime < 0.5f) return;
     gLastWatchTime = now;
@@ -1655,8 +1756,7 @@ void watchPracticeMenu() {
     }
     if (gPanelVisible) return;
     if (!gPracticeOpener || !gPracticeMenuActive || inSong) return;
-    if (!gLastController) return;
-    auto* controller = gLastController.ptr();
+    auto* controller = alive(gLastController);
     if (!controller) return;
     auto go = controller->get_gameObject();
     if (!go || !go->get_activeInHierarchy()) return;
@@ -1674,21 +1774,27 @@ void loadSettings() {
         if (eq == std::string::npos) continue;
         std::string key = line.substr(0, eq);
         std::string value = line.substr(eq + 1);
+        float parsed = 0.0f;
         if (key == "enabled") gSettings.enabled = !value.empty() && value[0] != '0';
-        else if (key == "scale") gSettings.scale = std::strtof(value.c_str(), nullptr);
+        else if (key == "scale") { if (parseSettingFloat(value, parsed)) gSettings.scale = parsed; }
         else if (key == "moved") gSettings.moved = !value.empty() && value[0] != '0';
-        else if (key == "posX") gSettings.posX = std::strtof(value.c_str(), nullptr);
-        else if (key == "posY") gSettings.posY = std::strtof(value.c_str(), nullptr);
-        else if (key == "posZ") gSettings.posZ = std::strtof(value.c_str(), nullptr);
-        else if (key == "rotX") gSettings.rotX = std::strtof(value.c_str(), nullptr);
-        else if (key == "rotY") gSettings.rotY = std::strtof(value.c_str(), nullptr);
-        else if (key == "rotZ") gSettings.rotZ = std::strtof(value.c_str(), nullptr);
-        else if (key == "brightness") gSettings.brightness = std::strtof(value.c_str(), nullptr);
+        else if (key == "posX") { if (parseSettingFloat(value, parsed)) gSettings.posX = parsed; }
+        else if (key == "posY") { if (parseSettingFloat(value, parsed)) gSettings.posY = parsed; }
+        else if (key == "posZ") { if (parseSettingFloat(value, parsed)) gSettings.posZ = parsed; }
+        else if (key == "rotX") { if (parseSettingFloat(value, parsed)) gSettings.rotX = parsed; }
+        else if (key == "rotY") { if (parseSettingFloat(value, parsed)) gSettings.rotY = parsed; }
+        else if (key == "rotZ") { if (parseSettingFloat(value, parsed)) gSettings.rotZ = parsed; }
+        else if (key == "brightness") { if (parseSettingFloat(value, parsed)) gSettings.brightness = parsed; }
     }
-    if (gSettings.scale < 0.4f) gSettings.scale = 0.4f;
+    if (!std::isfinite(gSettings.scale) || gSettings.scale < 0.4f) gSettings.scale = 0.4f;
     if (gSettings.scale > 2.0f) gSettings.scale = 2.0f;
-    if (gSettings.brightness < 0.4f) gSettings.brightness = 0.4f;
+    if (!std::isfinite(gSettings.brightness) || gSettings.brightness < 0.4f) gSettings.brightness = 0.4f;
     if (gSettings.brightness > 1.0f) gSettings.brightness = 1.0f;
+    if (gSettings.moved && (!std::isfinite(gSettings.posX) || !std::isfinite(gSettings.posY) ||
+                            !std::isfinite(gSettings.posZ) || !std::isfinite(gSettings.rotX) ||
+                            !std::isfinite(gSettings.rotY) || !std::isfinite(gSettings.rotZ))) {
+        gSettings.moved = false;
+    }
     PaperLogger.info("Loaded settings: enabled={}, scale={:.2f}, brightness={:.2f}, moved={}", gSettings.enabled,
                      gSettings.scale, gSettings.brightness, gSettings.moved);
 }
@@ -1798,7 +1904,7 @@ void endSession() {
 }
 
 void seekPracticeMenuTo(float seconds) {
-    auto* controller = static_cast<GlobalNamespace::PracticeViewController*>(gController);
+    auto* controller = alive(gController);
     if (!controller) {
         setStatus("Practice menu not open.");
         return;
@@ -1883,7 +1989,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     gLines = std::move(linesCopy);
     gHasLyrics = hasLyrics && !gLines.empty();
     gController = controller;
-    gLastController = controller;
+    if (controller) gLastController = controller;
     gStatus.clear();
 
     if (!gSettings.enabled) return;
@@ -1897,7 +2003,9 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     UnityEngine::Vector3 position(1.35f, 1.95f, 1.75f);
     UnityEngine::Quaternion rotation = UnityEngine::Quaternion::get_identity();
     bool placed = false;
-    if (gSettings.moved) {
+    if (gSettings.moved && std::isfinite(gSettings.posX) && std::isfinite(gSettings.posY) &&
+        std::isfinite(gSettings.posZ) && std::isfinite(gSettings.rotX) && std::isfinite(gSettings.rotY) &&
+        std::isfinite(gSettings.rotZ)) {
         position = UnityEngine::Vector3(gSettings.posX, gSettings.posY, gSettings.posZ);
         rotation = UnityEngine::Quaternion::Euler(gSettings.rotX, gSettings.rotY, gSettings.rotZ);
         placed = true;
@@ -2072,9 +2180,9 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     }
 
     std::string songLine = songName.empty() ? "Tap a line for start time" : flattenText(songName);
-    if (songLine.size() > 24) songLine = songLine.substr(0, 21) + "...";
+    if (songLine.size() > 24) songLine = truncateUtf8(songLine, 21) + "...";
     auto* songText = BSML::Lite::CreateText(
-        BSML::Lite::TransformWrapper(screen->get_transform()), StringW(songLine), TMPro::FontStyles::Normal, 3.7f,
+        BSML::Lite::TransformWrapper(screen->get_transform()), StringW(noParse(songLine)), TMPro::FontStyles::Normal, 3.7f,
         UnityEngine::Vector2(0.0f, 28.8f), UnityEngine::Vector2(88.0f, 4.8f));
     if (songText) {
         songText->set_alignment(TMPro::TextAlignmentOptions::Left);
@@ -2142,7 +2250,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
                 // Plain lyrics: show the text, no jump possible.
                 auto* text = BSML::Lite::CreateText(
                     BSML::Lite::TransformWrapper(content->get_transform()),
-                    StringW("   " + flattenText(line.text)), 4.2f,
+                    StringW("   " + noParse(flattenText(line.text))), 4.2f,
                     UnityEngine::Vector2(0.0f, 0.0f), UnityEngine::Vector2(82.0f, 8.5f));
                 if (text) {
                     text->set_alignment(TMPro::TextAlignmentOptions::Left);
@@ -2349,7 +2457,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
 }
 
 void practiceMenuDeactivated(GlobalNamespace::PracticeViewController* controller) {
-    auto* current = static_cast<GlobalNamespace::PracticeViewController*>(gController);
+    auto* current = alive(gController);
     if (current && controller && current != controller) {
         PaperLogger.info("Practice menu deactivate ignored (old controller)");
         return;
@@ -2365,9 +2473,14 @@ void hidePracticeMenuLyrics() {
     gBarDragging = false;
     gBarController = nullptr;
     gBarTriggerSeen = false;
-    if (gPreviewPlaying && gController) {
-        auto player = gController->____songPreviewPlayer;
-        if (player) player->FadeOut(0.25f);
+    gPanelTriggerSeen = false;
+    gBarDragStart = 0.0f;
+    if (gPreviewPlaying) {
+        auto* controller = alive(gController);
+        if (controller) {
+            auto player = controller->____songPreviewPlayer;
+            if (player) player->FadeOut(0.25f);
+        }
     }
     gPreviewPlaying = false;
     gMapHeaderText = nullptr;
@@ -2390,7 +2503,11 @@ void hidePracticeMenuLyrics() {
         gLineTexture = nullptr;
     }
     if (gScreen) {
-        gScreen->get_gameObject()->SetActive(false);
+        auto* screen = alive(gScreen);
+        if (screen) {
+            auto go = screen->get_gameObject();
+            if (go) go->SetActive(false);
+        }
     }
     gPanelVisible = false;
     gHeaderText = nullptr;
@@ -2411,15 +2528,34 @@ void pollLyricsDownload() {
     pollPreview();
     if (!gDownloading || !gRequest) return;
     auto* request = gRequest.ptr();
-    if (!request || !request->get_isDone()) return;
-
-    bool ok = static_cast<int32_t>(request->get_result()) == 1; // UnityWebRequest.Result.Success
-    std::string body;
-    if (ok) {
-        auto* handler = request->get_downloadHandler();
-        if (handler) body = std::string(handler->get_text());
+    if (!request) {
+        gRequest = nullptr;
+        gDownloading = false;
+        return;
     }
-    request->Dispose();
+    bool done = false;
+    try {
+        done = request->get_isDone();
+    } catch (...) {
+        done = true;
+    }
+    if (!done) return;
+
+    bool ok = false;
+    std::string body;
+    try {
+        ok = static_cast<int32_t>(request->get_result()) == 1; // UnityWebRequest.Result.Success
+        if (ok) {
+            auto* handler = request->get_downloadHandler();
+            if (handler) body = std::string(handler->get_text());
+        }
+    } catch (...) {
+        ok = false;
+    }
+    try {
+        request->Dispose();
+    } catch (...) {
+    }
     gRequest = nullptr;
     gDownloading = false;
 

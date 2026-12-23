@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstdio>
 #include <string>
@@ -98,10 +99,21 @@ void appendUtf8(std::string& out, unsigned int cp) {
     } else if (cp < 0x800) {
         out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
         out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else {
+    } else if (cp < 0x10000) {
+        if (cp >= 0xD800 && cp <= 0xDFFF) {
+            out.push_back('?'); // lone UTF-16 surrogate is not valid UTF-8
+            return;
+        }
         out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
         out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
         out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp <= 0x10FFFF) {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back('?');
     }
 }
 
@@ -129,15 +141,31 @@ bool readJsonString(std::string_view s, size_t& pos, std::string& out) {
             case 'r': out.push_back('\r'); break;
             case 't': out.push_back('\t'); break;
             case 'u': {
+                auto readHex4 = [&](unsigned int& value) -> bool {
+                    value = 0;
+                    for (int i = 0; i < 4; ++i) {
+                        if (pos >= s.size()) return false;
+                        char h = s[pos++];
+                        value <<= 4;
+                        if (h >= '0' && h <= '9') value |= static_cast<unsigned int>(h - '0');
+                        else if (h >= 'a' && h <= 'f') value |= static_cast<unsigned int>(h - 'a' + 10);
+                        else if (h >= 'A' && h <= 'F') value |= static_cast<unsigned int>(h - 'A' + 10);
+                        else return false;
+                    }
+                    return true;
+                };
                 unsigned int cp = 0;
-                for (int i = 0; i < 4; ++i) {
-                    if (pos >= s.size()) return false;
-                    char h = s[pos++];
-                    cp <<= 4;
-                    if (h >= '0' && h <= '9') cp |= static_cast<unsigned int>(h - '0');
-                    else if (h >= 'a' && h <= 'f') cp |= static_cast<unsigned int>(h - 'a' + 10);
-                    else if (h >= 'A' && h <= 'F') cp |= static_cast<unsigned int>(h - 'A' + 10);
-                    else return false;
+                if (!readHex4(cp)) return false;
+                // Combine a UTF-16 surrogate pair into one code point.
+                if (cp >= 0xD800 && cp <= 0xDBFF && pos + 6 <= s.size() && s[pos] == '\\' && s[pos + 1] == 'u') {
+                    size_t save = pos;
+                    pos += 2;
+                    unsigned int lo = 0;
+                    if (readHex4(lo) && lo >= 0xDC00 && lo <= 0xDFFF) {
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    } else {
+                        pos = save;
+                    }
                 }
                 appendUtf8(out, cp);
                 break;
@@ -163,9 +191,18 @@ bool readJsonNumber(std::string_view s, size_t& pos, float& out) {
     size_t start = pos;
     if (pos < s.size() && (s[pos] == '-' || s[pos] == '+')) ++pos;
     bool any = false;
-    while (pos < s.size() && (std::isdigit(static_cast<unsigned char>(s[pos])) || s[pos] == '.' || s[pos] == 'e' || s[pos] == 'E')) {
-        if (std::isdigit(static_cast<unsigned char>(s[pos]))) any = true;
+    while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos]))) { any = true; ++pos; }
+    if (pos < s.size() && s[pos] == '.') {
         ++pos;
+        while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos]))) { any = true; ++pos; }
+    }
+    if (any && pos < s.size() && (s[pos] == 'e' || s[pos] == 'E')) {
+        size_t save = pos;
+        ++pos;
+        if (pos < s.size() && (s[pos] == '+' || s[pos] == '-')) ++pos;
+        bool expDigits = false;
+        while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos]))) { expDigits = true; ++pos; }
+        if (!expDigits) pos = save;
     }
     if (!any) return false;
     std::string token(s.substr(start, pos - start));
@@ -175,6 +212,33 @@ bool readJsonNumber(std::string_view s, size_t& pos, float& out) {
     }
     out = std::strtof(token.c_str(), nullptr);
     return true;
+}
+
+// Removes inline word tags like <00:12.00> but keeps ordinary '<' text (for
+// example "I <3 this song").
+std::string stripWordTags(std::string_view line, size_t start) {
+    std::string out;
+    for (size_t i = start; i < line.size(); ++i) {
+        char c = line[i];
+        if (c == '<') {
+            size_t close = line.find('>', i + 1);
+            bool isTag = close != std::string_view::npos && close > i + 1;
+            bool hasDigit = false;
+            if (isTag) {
+                for (size_t j = i + 1; j < close; ++j) {
+                    char t = line[j];
+                    if (t >= '0' && t <= '9') hasDigit = true;
+                    else if (t != ':' && t != '.' && t != ',') { isTag = false; break; }
+                }
+            }
+            if (isTag && hasDigit) {
+                i = close;
+                continue;
+            }
+        }
+        out.push_back(c);
+    }
+    return out;
 }
 
 } // namespace
@@ -190,7 +254,13 @@ std::vector<LyricLine> parseSrt(std::string_view content) {
     bool haveCue = false;
     LyricLine cue;
     std::string text;
+    bool havePendingDigits = false;
+    std::string pendingDigits;
 
+    auto appendText = [&](std::string_view value) {
+        if (!text.empty()) text.push_back('\n');
+        text.append(value.data(), value.size());
+    };
     auto flush = [&]() {
         if (!haveCue) return;
         std::string cleaned = std::string(trim(text));
@@ -202,28 +272,66 @@ std::vector<LyricLine> parseSrt(std::string_view content) {
         cue = LyricLine{};
         text.clear();
     };
+    auto isAllDigits = [](std::string_view value) {
+        if (value.empty()) return false;
+        for (char c : value) {
+            if (!std::isdigit(static_cast<unsigned char>(c))) return false;
+        }
+        return true;
+    };
 
     size_t pos = 0;
     while (pos <= content.size()) {
         size_t nl = content.find('\n', pos);
         std::string_view raw = (nl == std::string_view::npos) ? content.substr(pos) : content.substr(pos, nl - pos);
         std::string_view line = trim(raw);
+        float start = 0.0f, end = 0.0f;
         if (line.empty()) {
+            if (havePendingDigits) {
+                if (haveCue) appendText(pendingDigits);
+                havePendingDigits = false;
+                pendingDigits.clear();
+            }
             flush();
         } else if (!haveCue) {
-            float start = 0.0f, end = 0.0f;
             if (parseSrtCueLine(line, start, end)) {
                 haveCue = true;
                 cue.startTime = start;
                 cue.endTime = end;
             }
             // Otherwise it is the cue number or a stray line: skip it.
+        } else if (havePendingDigits) {
+            // The held line was a cue number when the next line is a timestamp.
+            if (parseSrtCueLine(line, start, end)) {
+                flush();
+                haveCue = true;
+                cue.startTime = start;
+                cue.endTime = end;
+            } else {
+                appendText(pendingDigits);
+                appendText(line);
+            }
+            havePendingDigits = false;
+            pendingDigits.clear();
+        } else if (parseSrtCueLine(line, start, end)) {
+            // A new cue without a blank line after the previous cue.
+            flush();
+            haveCue = true;
+            cue.startTime = start;
+            cue.endTime = end;
+        } else if (isAllDigits(line)) {
+            // Hold a possible cue number until the next line is known.
+            pendingDigits = std::string(line);
+            havePendingDigits = true;
         } else {
-            if (!text.empty()) text.push_back('\n');
-            text.append(line.data(), line.size());
+            appendText(line);
         }
         if (nl == std::string_view::npos) break;
         pos = nl + 1;
+    }
+    if (havePendingDigits) {
+        if (haveCue) appendText(pendingDigits);
+        havePendingDigits = false;
     }
     flush();
     normalizeLines(lines);
@@ -254,21 +362,7 @@ std::vector<LyricLine> parseLrc(std::string_view content) {
         if (times.empty()) continue; // metadata like [ar:...] or [ti:...]
 
         // Remove inline word tags like <00:12.00> from the text.
-        std::string text;
-        bool inTag = false;
-        for (size_t i = p; i < line.size(); ++i) {
-            char c = line[i];
-            if (c == '<') {
-                inTag = true;
-                continue;
-            }
-            if (c == '>') {
-                inTag = false;
-                continue;
-            }
-            if (!inTag) text.push_back(c);
-        }
-        std::string cleaned = std::string(trim(text));
+        std::string cleaned(trim(stripWordTags(line, p)));
         if (cleaned.empty()) continue;
 
         for (float start : times) {
@@ -333,19 +427,27 @@ std::vector<LyricLine> parseJson(std::string_view content) {
                     text = value;
                     hasText = true;
                 } else if (key == "time") {
-                    time = std::strtof(value.c_str(), nullptr);
-                    hasTime = true;
+                    char* endPtr = nullptr;
+                    float parsed = std::strtof(value.c_str(), &endPtr);
+                    if (endPtr != value.c_str() && std::isfinite(parsed)) {
+                        time = parsed;
+                        hasTime = true;
+                    }
                 } else if (key == "end") {
-                    end = std::strtof(value.c_str(), nullptr);
+                    char* endPtr = nullptr;
+                    float parsed = std::strtof(value.c_str(), &endPtr);
+                    if (endPtr != value.c_str() && std::isfinite(parsed)) end = parsed;
                 }
             } else {
                 float number = 0.0f;
                 if (readJsonNumber(content, pos, number)) {
-                    if (key == "time") {
-                        time = number;
-                        hasTime = true;
-                    } else if (key == "end") {
-                        end = number;
+                    if (std::isfinite(number)) {
+                        if (key == "time") {
+                            time = number;
+                            hasTime = true;
+                        } else if (key == "end") {
+                            end = number;
+                        }
                     }
                 } else {
                     // Skip an unknown value (nested object or array) to the next comma/brace.
@@ -381,7 +483,7 @@ std::vector<LyricLine> parseLyrics(std::string_view content, std::string_view fi
 void normalizeLines(std::vector<LyricLine>& lines) {
     lines.erase(std::remove_if(lines.begin(), lines.end(),
                                [](const LyricLine& l) {
-                                   return l.text.empty() ||
+                                   return l.text.empty() || !std::isfinite(l.startTime) ||
                                           std::all_of(l.text.begin(), l.text.end(), [](unsigned char c) { return std::isspace(c) != 0; });
                                }),
                 lines.end());
@@ -390,8 +492,9 @@ void normalizeLines(std::vector<LyricLine>& lines) {
     for (size_t i = 0; i < lines.size(); ++i) {
         LyricLine& line = lines[i];
         if (line.startTime < 0.0f) line.startTime = 0.0f;
+        if (!std::isfinite(line.endTime)) line.endTime = 0.0f;
         float nextStart = (i + 1 < lines.size()) ? lines[i + 1].startTime : -1.0f;
-        if (line.endTime <= line.startTime) {
+        if (!(line.endTime > line.startTime)) {
             // No usable end time: hold the line until the next one, or for a while at the end.
             line.endTime = (nextStart > 0.0f) ? nextStart : line.startTime + 10.0f;
         }
@@ -440,7 +543,9 @@ std::string buildLrclibSearchUrl(const std::string& trackName, const std::string
         }
         return out;
     };
-    return "https://lrclib.net/api/search?track_name=" + encode(trackName) + "&artist_name=" + encode(artistName);
+    std::string url = "https://lrclib.net/api/search?track_name=" + encode(trackName);
+    if (!trim(artistName).empty()) url += "&artist_name=" + encode(artistName);
+    return url;
 }
 
 OnlineLyrics parseLrclibResponse(std::string_view json) {

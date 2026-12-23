@@ -179,7 +179,25 @@ namespace LyricPractice
             return tex;
         }
 
-        // Neon waveform bar for the whole song: glowing orange/red bars with a hot core,
+        // Reused pixel buffer: DrawWave runs many times per second, so it must not
+        // allocate a new Color array on every call.
+        static readonly Color[] waveColors = new Color[WaveW * WaveH];
+
+        static void BlendWave(int x, int y, Color c, float a)
+        {
+            if (x < 0 || x >= WaveW || y < 0 || y >= WaveH) return;
+            if (a <= 0f) return;
+            if (a > 1f) a = 1f;
+            int idx = y * WaveW + x;
+            Color dst = waveColors[idx];
+            dst.r = dst.r * (1f - a) + c.r * a;
+            dst.g = dst.g * (1f - a) + c.g * a;
+            dst.b = dst.b * (1f - a) + c.b * a;
+            dst.a = 1f;
+            waveColors[idx] = dst;
+        }
+
+        // Neon waveform bar for the whole song: glowing orange/red bars with a warm core,
         // dimmed outside the preview range, soft selection band, glowing cyan playhead
         // with a top marker, and a rounded neon frame. Animated over time.
         public static void DrawWave(Texture2D tex, float[] peaks, float songLen, float cur, float anim, bool playing)
@@ -190,7 +208,7 @@ namespace LyricPractice
             if (!(songLen > 0.01f)) songLen = 60f;
             float beatPulse = 0.5f + 0.5f * Mathf.Sin(anim * 2.4f);
             float playPulse = 0.5f + 0.5f * Mathf.Sin(anim * (playing ? 9f : 3.2f));
-            var colors = new Color[W * H];
+            Color[] colors = waveColors;
 
             // Background: deep space gradient with a soft center glow.
             for (int y = 0; y < H; y++)
@@ -207,19 +225,7 @@ namespace LyricPractice
                 }
             }
 
-            Action<int, int, Color, float> blend = (x, y, c, a) =>
-            {
-                if (x < 0 || x >= W || y < 0 || y >= H) return;
-                if (a <= 0f) return;
-                if (a > 1f) a = 1f;
-                int idx = y * W + x;
-                Color dst = colors[idx];
-                dst.r = dst.r * (1f - a) + c.r * a;
-                dst.g = dst.g * (1f - a) + c.g * a;
-                dst.b = dst.b * (1f - a) + c.b * a;
-                dst.a = 1f;
-                colors[idx] = dst;
-            };
+            void blend(int x, int y, Color c, float a) => BlendWave(x, y, c, a);
 
             int mid = H / 2;
             // Playhead position and preview band in texture columns.
@@ -273,7 +279,7 @@ namespace LyricPractice
                         if (ad > half)
                         {
                             float g = 1f - (float)(ad - half) / (glowExt + 1);
-                            blend(x, yy, new Color(1f, 0.22f, 0.38f, 1f), 0.30f * g * g * (0.35f + 0.65f * v));
+                            blend(x, yy, new Color(0.78f, 0.18f, 0.32f, 1f), 0.26f * g * g * (0.35f + 0.65f * v));
                             continue;
                         }
                         float k = 1f - (float)ad / (half + 1);
@@ -281,12 +287,12 @@ namespace LyricPractice
                         if (k > 0.5f)
                         {
                             float m = (k - 0.5f) * 2f;
-                            c = new Color(1f, 0.45f + 0.50f * m, 0.16f + 0.55f * m, 1f);
+                            c = new Color(0.90f, 0.46f + 0.30f * m, 0.16f + 0.16f * m, 1f);
                         }
                         else
                         {
                             float m = k * 2f;
-                            c = new Color(0.88f + 0.12f * m, 0.10f + 0.35f * m, 0.42f - 0.26f * m, 1f);
+                            c = new Color(0.70f + 0.20f * m, 0.10f + 0.28f * m, 0.34f - 0.18f * m, 1f);
                         }
                         float bright = shimmer * (0.94f + 0.06f * beatPulse);
                         c.r = Mathf.Min(1f, c.r * bright);
@@ -338,11 +344,11 @@ namespace LyricPractice
                 for (int dx = -6; dx <= 6; dx++)
                 {
                     float g = 1f - Mathf.Abs(dx) / 7f;
-                    blend(px + dx, y, new Color(0.22f, 0.82f, 1f, 1f), 0.42f * g * g * (0.65f + 0.35f * playPulse));
+                    blend(px + dx, y, new Color(0.16f, 0.60f, 0.84f, 1f), 0.36f * g * g * (0.65f + 0.35f * playPulse));
                 }
-                blend(px - 1, y, new Color(0.72f, 1f, 1f, 1f), 0.55f);
-                blend(px, y, Color.white, 1f);
-                blend(px + 1, y, new Color(0.72f, 1f, 1f, 1f), 0.55f);
+                blend(px - 1, y, new Color(0.24f, 0.62f, 0.82f, 1f), 0.60f);
+                blend(px, y, new Color(0.42f, 0.76f, 0.92f, 1f), 1f);
+                blend(px + 1, y, new Color(0.24f, 0.62f, 0.82f, 1f), 0.60f);
             }
 
             // Top marker: bright triangle pointing down at the playhead.
@@ -353,7 +359,7 @@ namespace LyricPractice
                 for (int dx = -halfW; dx <= halfW; dx++)
                 {
                     bool core = Mathf.Abs(dx) <= 1;
-                    blend(px + dx, 4 + my, new Color(core ? 1f : 0.55f, 1f, 1f, 1f), core ? 1f : 0.85f);
+                    blend(px + dx, 4 + my, new Color(core ? 0.46f : 0.24f, core ? 0.76f : 0.55f, 0.92f, 1f), core ? 1f : 0.85f);
                 }
             }
 
@@ -420,7 +426,7 @@ namespace LyricPractice
 
         volatile int _progress;
         Task _task;
-        int _generation;
+        volatile int _generation;
 
         public int Progress => _progress;
 
@@ -460,12 +466,10 @@ namespace LyricPractice
                 }
                 catch (Exception e)
                 {
+                    if (gen != _generation) return;
                     Plugin.Log?.Warn("Preview waveform decode failed: " + e.Message);
-                    if (gen == _generation)
-                    {
-                        Failed = true;
-                        Peaks = null;
-                    }
+                    Failed = true;
+                    Peaks = null;
                 }
             });
         }
@@ -474,19 +478,20 @@ namespace LyricPractice
         public void Poll()
         {
             if (!Active) return;
-            if (_task != null && _task.IsCompleted)
+            var task = _task;
+            if (task == null || !task.IsCompleted) return;
+            // Wait(0) makes sure the worker writes are visible here before we read them.
+            try { task.Wait(0); } catch { }
+            Active = false;
+            if (!Failed && Peaks != null && Peaks.Length > 0)
             {
-                Active = false;
-                if (!Failed && Peaks != null && Peaks.Length > 0)
-                {
-                    Ready = true;
-                    Plugin.Log?.Info("Preview waveform ready: buckets=" + Peaks.Length + " duration=" +
-                                     Duration.ToString("0.00") + "s");
-                }
-                else
-                {
-                    Failed = true;
-                }
+                Ready = true;
+                Plugin.Log?.Info("Preview waveform ready: buckets=" + Peaks.Length + " duration=" +
+                                 Duration.ToString("0.00") + "s");
+            }
+            else
+            {
+                Failed = true;
             }
         }
 
@@ -517,6 +522,13 @@ namespace LyricPractice
 
                 while (true)
                 {
+                    // Stop early when a newer decode (or Reset) replaced this one.
+                    if (gen != _generation)
+                    {
+                        peaksOut = null;
+                        duration = 0f;
+                        return;
+                    }
                     int read = reader.ReadSamples(buffer, 0, buffer.Length);
                     if (read <= 0) break;
                     for (int i = 0; i + channels <= read; i += channels)
@@ -538,7 +550,7 @@ namespace LyricPractice
                         if (p > maxPeak) maxPeak = p;
                         frame++;
                     }
-                    if (totalSamples > 0 && (frame & 0x3FFF) < 4096)
+                    if (totalSamples > 0)
                     {
                         int prog = (int)(frame * 100 / totalSamples);
                         if (prog > 99) prog = 99;

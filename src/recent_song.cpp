@@ -1,5 +1,6 @@
 #include "recent_song.hpp"
 
+#include <cstdlib>
 #include <sstream>
 #include <string>
 

@@ -69,6 +69,10 @@ void setPracticeMenuOpener(PracticeMenuOpener opener);
 // The panel shows only while the practice menu is active.
 void setPracticeMenuActive(bool active);
 
+// Remembers the practice menu controller for the watcher, even when the level is
+// not ready yet.
+void setPracticeMenuController(GlobalNamespace::PracticeViewController* controller);
+
 // Creates the always-on watcher object that re-shows the panel when needed.
 void initPracticeWatcher();
 

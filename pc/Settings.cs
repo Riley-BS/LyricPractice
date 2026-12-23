@@ -37,6 +37,14 @@ namespace LyricPractice
         public float posX = 0f, posY = 0f, posZ = 0f;
         public float rotX = 0f, rotY = 0f, rotZ = 0f;
 
+        // Rejects text that is not a number and also NaN/Infinity, so bad settings
+        // can not make the panel invisible.
+        static bool TryFloat(string value, out float f)
+        {
+            if (!float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) return false;
+            return !float.IsNaN(f) && !float.IsInfinity(f);
+        }
+
         public static ModSettings Load()
         {
             var s = new ModSettings();
@@ -56,31 +64,31 @@ namespace LyricPractice
                             s.enabled = value.Length > 0 && value[0] != '0';
                             break;
                         case "scale":
-                            if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) s.scale = f;
+                            if (TryFloat(value, out f)) s.scale = f;
                             break;
                         case "brightness":
-                            if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) s.brightness = f;
+                            if (TryFloat(value, out f)) s.brightness = f;
                             break;
                         case "moved":
                             s.moved = value.Length > 0 && value[0] != '0';
                             break;
                         case "posX":
-                            if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) s.posX = f;
+                            if (TryFloat(value, out f)) s.posX = f;
                             break;
                         case "posY":
-                            if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) s.posY = f;
+                            if (TryFloat(value, out f)) s.posY = f;
                             break;
                         case "posZ":
-                            if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) s.posZ = f;
+                            if (TryFloat(value, out f)) s.posZ = f;
                             break;
                         case "rotX":
-                            if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) s.rotX = f;
+                            if (TryFloat(value, out f)) s.rotX = f;
                             break;
                         case "rotY":
-                            if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) s.rotY = f;
+                            if (TryFloat(value, out f)) s.rotY = f;
                             break;
                         case "rotZ":
-                            if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) s.rotZ = f;
+                            if (TryFloat(value, out f)) s.rotZ = f;
                             break;
                     }
                 }
