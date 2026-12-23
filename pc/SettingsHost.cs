@@ -36,6 +36,20 @@ namespace LyricPractice
             RefreshInfo();
         }
 
+        [UIAction("brighter")]
+        public void Brighter()
+        {
+            LyricPanel.BrightnessSetting(0.05f);
+            RefreshInfo();
+        }
+
+        [UIAction("dimmer")]
+        public void Dimmer()
+        {
+            LyricPanel.BrightnessSetting(-0.05f);
+            RefreshInfo();
+        }
+
         [UIAction("resetPos")]
         public void ResetPos()
         {

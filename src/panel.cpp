@@ -259,6 +259,7 @@ struct ModSettings {
     bool moved = false;
     float posX = 0.0f, posY = 0.0f, posZ = 0.0f;
     float rotX = 0.0f, rotY = 0.0f, rotZ = 0.0f;
+    float brightness = 0.75f;
 };
 ModSettings gSettings;
 
@@ -277,6 +278,41 @@ const UnityEngine::Color kColorSelected(1.0f, 1.0f, 1.0f, 1.0f);
 const UnityEngine::Color kColorMuted(0.62f, 0.76f, 0.92f, 1.0f);
 const UnityEngine::Color kColorStatus(0.60f, 0.95f, 0.85f, 1.0f);
 const UnityEngine::Color kColorHighlight(1.0f, 1.0f, 1.0f, 1.0f);
+const UnityEngine::Color kColorTime(0.40f, 0.90f, 1.0f, 1.0f);
+
+float panelBrightness() {
+    float b = gSettings.brightness;
+    if (b < 0.4f) b = 0.4f;
+    if (b > 1.0f) b = 1.0f;
+    return b;
+}
+
+// Scales a color by the panel brightness. Keep colors below the bloom threshold so
+// bloom post-processing and bloom mods do not make the panel too bright or blurry.
+UnityEngine::Color dim(UnityEngine::Color c) {
+    float b = panelBrightness();
+    return UnityEngine::Color(c.r * b, c.g * b, c.b * b, c.a);
+}
+
+// RawImage tint for textures (frame, glow lines, waveform bar).
+UnityEngine::Color textureTint() {
+    float b = panelBrightness();
+    return UnityEngine::Color(b, b, b, 1.0f);
+}
+
+std::string hexColor(UnityEngine::Color c) {
+    static const char* digits = "0123456789ABCDEF";
+    auto toHex2 = [](int v) {
+        if (v < 0) v = 0;
+        if (v > 255) v = 255;
+        std::string s;
+        s.push_back(digits[(v >> 4) & 0xF]);
+        s.push_back(digits[v & 0xF]);
+        return s;
+    };
+    return toHex2(static_cast<int>(c.r * 255.0f + 0.5f)) + toHex2(static_cast<int>(c.g * 255.0f + 0.5f)) +
+           toHex2(static_cast<int>(c.b * 255.0f + 0.5f));
+}
 
 // Clickable lyric rows, so the chosen line can be highlighted.
 struct LyricRow {
@@ -290,7 +326,7 @@ int gSelectedRow = -1;
 std::string rowLabel(const std::string& plain, float time, bool selected) {
     // Keep the time indented from the list edge so it is never clipped.
     std::string label = selected ? ">  " : "   ";
-    label += "<color=#66E6FF>" + formatTime(time) + "</color>   " + plain;
+    label += "<color=#" + hexColor(dim(kColorTime)) + ">" + formatTime(time) + "</color>   " + plain;
     return label;
 }
 
@@ -302,8 +338,8 @@ void selectRow(int index) {
         bool selected = static_cast<int>(i) == index;
         row.widget->set_text(StringW(rowLabel(row.plain, row.time, selected)));
         const auto& color = selected ? kColorSelected : kColorLyric;
-        row.widget->set_color(color);
-        row.widget->set_defaultColor(color);
+        row.widget->set_color(dim(color));
+        row.widget->set_defaultColor(dim(color));
     }
 }
 
@@ -322,7 +358,7 @@ void setStatus(const std::string& status) {
     gStatus = status;
     if (gStatusText) {
         gStatusText->set_text(StringW(gStatus));
-        gStatusText->set_color(gStatus.empty() ? kColorMuted : kColorStatus);
+        gStatusText->set_color(dim(gStatus.empty() ? kColorMuted : kColorStatus));
     }
     if (!gStatus.empty()) PaperLogger.info("Lyrics: {}", gStatus);
 }
@@ -334,6 +370,7 @@ void saveSettings() {
     if (!out) return;
     out << "enabled=" << (gSettings.enabled ? 1 : 0) << '\n';
     out << "scale=" << gSettings.scale << '\n';
+    out << "brightness=" << gSettings.brightness << '\n';
     out << "moved=" << (gSettings.moved ? 1 : 0) << '\n';
     out << "posX=" << gSettings.posX << '\n';
     out << "posY=" << gSettings.posY << '\n';
@@ -852,6 +889,10 @@ std::string gradientText(const std::string& text) {
     for (size_t i = 0; i < n; ++i) {
         float f = n > 1 ? static_cast<float>(i) / static_cast<float>(n - 1) : 0.0f;
         auto c = neonGradient(f);
+        float brightness = panelBrightness();
+        c.r *= brightness;
+        c.g *= brightness;
+        c.b *= brightness;
         out += "<color=#" + toHex2(static_cast<int>(c.r * 255.0f + 0.5f)) + toHex2(static_cast<int>(c.g * 255.0f + 0.5f)) +
                toHex2(static_cast<int>(c.b * 255.0f + 0.5f)) + ">";
         out.push_back(text[i]);
@@ -952,7 +993,7 @@ void addGlowLine(UnityEngine::Transform* parent, UnityEngine::Texture2D* tex, fl
     if (raw) {
         raw->set_texture(tex);
         raw->set_raycastTarget(false);
-        raw->set_color(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f));
+        raw->set_color(textureTint());
     }
     go->SetActive(true);
 }
@@ -960,7 +1001,7 @@ void addGlowLine(UnityEngine::Transform* parent, UnityEngine::Texture2D* tex, fl
 void updatePreviewLabel(float time) {
     if (!gMapHeaderText) return;
     if (time < 0.0f) time = 0.0f;
-    gMapHeaderText->set_text(StringW("<color=#66E6FF>PREVIEW</color>  " + formatTime(time) + "  /  " +
+    gMapHeaderText->set_text(StringW("<color=#" + hexColor(dim(kColorTime)) + ">PREVIEW</color>  " + formatTime(time) + "  /  " +
                                      formatTime(previewSongLength())));
 }
 
@@ -1634,11 +1675,14 @@ void loadSettings() {
         else if (key == "rotX") gSettings.rotX = std::strtof(value.c_str(), nullptr);
         else if (key == "rotY") gSettings.rotY = std::strtof(value.c_str(), nullptr);
         else if (key == "rotZ") gSettings.rotZ = std::strtof(value.c_str(), nullptr);
+        else if (key == "brightness") gSettings.brightness = std::strtof(value.c_str(), nullptr);
     }
     if (gSettings.scale < 0.4f) gSettings.scale = 0.4f;
     if (gSettings.scale > 2.0f) gSettings.scale = 2.0f;
-    PaperLogger.info("Loaded settings: enabled={}, scale={:.2f}, moved={}", gSettings.enabled, gSettings.scale,
-                     gSettings.moved);
+    if (gSettings.brightness < 0.4f) gSettings.brightness = 0.4f;
+    if (gSettings.brightness > 1.0f) gSettings.brightness = 1.0f;
+    PaperLogger.info("Loaded settings: enabled={}, scale={:.2f}, brightness={:.2f}, moved={}", gSettings.enabled,
+                     gSettings.scale, gSettings.brightness, gSettings.moved);
 }
 
 void settingsDidActivate(HMUI::ViewController* self, bool firstActivation, bool addedToHierarchy,
@@ -1650,9 +1694,10 @@ void settingsDidActivate(HMUI::ViewController* self, bool firstActivation, bool 
     auto parent = BSML::Lite::TransformWrapper(container->get_transform());
 
     auto describe = []() {
-        char buffer[128];
-        std::snprintf(buffer, sizeof(buffer), "Panel: %s   Size: %.2fx   Position: %s",
-                      gSettings.enabled ? "On" : "Off", gSettings.scale, gSettings.moved ? "custom" : "auto");
+        char buffer[160];
+        std::snprintf(buffer, sizeof(buffer), "Panel: %s   Size: %.2fx   Brightness: %.2f   Position: %s",
+                      gSettings.enabled ? "On" : "Off", gSettings.scale, panelBrightness(),
+                      gSettings.moved ? "custom" : "auto");
         return std::string(buffer);
     };
 
@@ -1660,15 +1705,16 @@ void settingsDidActivate(HMUI::ViewController* self, bool firstActivation, bool 
                                         UnityEngine::Vector2(70.0f, 8.0f));
     if (info) {
         info->set_alignment(TMPro::TextAlignmentOptions::Center);
-        info->set_color(kColorTitle);
+        info->set_color(dim(kColorTitle));
         gSettingsInfoText = info;
     }
 
     auto refreshInfo = []() {
         if (gSettingsInfoText) {
-            char buffer[128];
-            std::snprintf(buffer, sizeof(buffer), "Panel: %s   Size: %.2fx   Position: %s",
-                          gSettings.enabled ? "On" : "Off", gSettings.scale, gSettings.moved ? "custom" : "auto");
+            char buffer[160];
+            std::snprintf(buffer, sizeof(buffer), "Panel: %s   Size: %.2fx   Brightness: %.2f   Position: %s",
+                          gSettings.enabled ? "On" : "Off", gSettings.scale, panelBrightness(),
+                          gSettings.moved ? "custom" : "auto");
             gSettingsInfoText->set_text(StringW(std::string(buffer)));
         }
     };
@@ -1702,6 +1748,21 @@ void settingsDidActivate(HMUI::ViewController* self, bool firstActivation, bool 
                                    applyPanelScale();
                                    refreshInfo();
                                });
+
+    auto adjustBrightness = [refreshInfo](float delta) {
+        gSettings.brightness += delta;
+        if (gSettings.brightness > 1.0f) gSettings.brightness = 1.0f;
+        if (gSettings.brightness < 0.4f) gSettings.brightness = 0.4f;
+        saveSettings();
+        if (gController) rebuildPanel(gLines, "");
+        refreshInfo();
+    };
+
+    BSML::Lite::CreateUIButton(parent, StringW("Panel brighter"), UnityEngine::Vector2(0.0f, 0.0f),
+                               UnityEngine::Vector2(60.0f, 8.0f), [adjustBrightness]() { adjustBrightness(0.05f); });
+
+    BSML::Lite::CreateUIButton(parent, StringW("Panel dimmer"), UnityEngine::Vector2(0.0f, 0.0f),
+                               UnityEngine::Vector2(60.0f, 8.0f), [adjustBrightness]() { adjustBrightness(-0.05f); });
 
     BSML::Lite::CreateUIButton(parent, StringW("Reset panel position"), UnityEngine::Vector2(0.0f, 0.0f),
                                UnityEngine::Vector2(60.0f, 8.0f), [refreshInfo]() {
@@ -1897,9 +1958,9 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
         auto* bgImage = bgTransform->GetComponent<HMUI::ImageView*>();
         if (bgImage) {
             bgImage->set_gradient(true);
-            bgImage->set_color(UnityEngine::Color(1.0f, 1.0f, 1.0f, 0.97f));
-            bgImage->set_color0(UnityEngine::Color(0.035f, 0.075f, 0.23f, 0.97f));
-            bgImage->set_color1(UnityEngine::Color(0.15f, 0.035f, 0.32f, 0.97f));
+            bgImage->set_color(dim(UnityEngine::Color(1.0f, 1.0f, 1.0f, 0.97f)));
+            bgImage->set_color0(dim(UnityEngine::Color(0.035f, 0.075f, 0.23f, 0.97f)));
+            bgImage->set_color1(dim(UnityEngine::Color(0.15f, 0.035f, 0.32f, 0.97f)));
             bgImage->set_raycastTarget(true);
             bgTransform->get_gameObject()->AddComponent<LyricPractice::PanelGrabber*>();
         }
@@ -1931,7 +1992,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
             if (frameRaw) {
                 frameRaw->set_texture(gFrameTexture.ptr());
                 frameRaw->set_raycastTarget(false);
-                frameRaw->set_color(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f));
+                frameRaw->set_color(textureTint());
             }
             frameGo->SetActive(true);
         }
@@ -1945,7 +2006,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     if (headerText) {
         headerText->set_alignment(TMPro::TextAlignmentOptions::Center);
         headerText->set_enableWordWrapping(false);
-        headerText->set_color(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f));
+        headerText->set_color(dim(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f)));
         headerText->set_raycastTarget(false);
         gHeaderText = headerText;
     }
@@ -1958,7 +2019,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     if (songText) {
         songText->set_alignment(TMPro::TextAlignmentOptions::Left);
         songText->set_enableWordWrapping(false);
-        songText->set_color(kColorSong);
+        songText->set_color(dim(kColorSong));
         songText->set_raycastTarget(false);
     }
 
@@ -2011,7 +2072,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
             UnityEngine::Vector2(0.0f, 0.0f), UnityEngine::Vector2(80.0f, 14.0f));
         if (hint) {
             hint->set_alignment(TMPro::TextAlignmentOptions::Center);
-            hint->set_color(kColorMuted);
+            hint->set_color(dim(kColorMuted));
             hint->set_raycastTarget(false);
         }
     } else {
@@ -2025,7 +2086,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
                     UnityEngine::Vector2(0.0f, 0.0f), UnityEngine::Vector2(82.0f, 8.5f));
                 if (text) {
                     text->set_alignment(TMPro::TextAlignmentOptions::Left);
-                    text->set_color(kColorMuted);
+                    text->set_color(dim(kColorMuted));
                     text->set_enableWordWrapping(true);
                     // Grow the row for wrapped lines so text never overlaps the next row.
                     float rowHeight = text->GetPreferredValues(78.0f, 1000.0f).y + 1.8f;
@@ -2052,9 +2113,9 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
             if (clickable) {
                 clickable->set_alignment(TMPro::TextAlignmentOptions::Left);
                 clickable->set_enableWordWrapping(true);
-                clickable->set_color(kColorLyric);
-                clickable->set_defaultColor(kColorLyric);
-                clickable->set_highlightColor(kColorHighlight);
+                clickable->set_color(dim(kColorLyric));
+                clickable->set_defaultColor(dim(kColorLyric));
+                clickable->set_highlightColor(dim(kColorHighlight));
                 // Grow the row for wrapped lines so text never overlaps the next row.
                 float rowHeight = clickable->GetPreferredValues(78.0f, 1000.0f).y + 1.8f;
                 if (!(rowHeight > 8.5f)) rowHeight = 8.5f;
@@ -2077,7 +2138,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     if (mapHeader) {
         mapHeader->set_alignment(TMPro::TextAlignmentOptions::Center);
         mapHeader->set_enableWordWrapping(false);
-        mapHeader->set_color(kColorTitle);
+        mapHeader->set_color(dim(kColorTitle));
         mapHeader->set_raycastTarget(false);
         gMapHeaderText = mapHeader;
     }
@@ -2110,7 +2171,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
             if (raw) {
                 raw->set_texture(gMapTexture.ptr());
                 raw->set_raycastTarget(true);
-                raw->set_color(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f));
+                raw->set_color(textureTint());
             }
             barGo->AddComponent<LyricPractice::PreviewBarGrabber*>();
             barGo->SetActive(true);
@@ -2122,7 +2183,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
         UnityEngine::Vector2(0.0f, -19.6f), UnityEngine::Vector2(80.0f, 6.0f));
     if (mapHint) {
         mapHint->set_alignment(TMPro::TextAlignmentOptions::Center);
-        mapHint->set_color(kColorMuted);
+        mapHint->set_color(dim(kColorMuted));
         mapHint->set_raycastTarget(false);
         gMapHintText = mapHint;
     }
@@ -2135,9 +2196,9 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
         centerButtonRect(playButton, UnityEngine::Vector2(-33.0f, -35.3f), UnityEngine::Vector2(22.0f, 7.4f));
         BSML::Lite::SetButtonTextSize(playButton, 3.6f);
         auto colors = playButton->get_colors();
-        colors.m_NormalColor = UnityEngine::Color(0.42f, 0.22f, 0.80f, 1.0f);
-        colors.m_HighlightedColor = UnityEngine::Color(0.68f, 0.48f, 1.0f, 1.0f);
-        colors.m_PressedColor = UnityEngine::Color(0.26f, 0.12f, 0.55f, 1.0f);
+        colors.m_NormalColor = dim(UnityEngine::Color(0.42f, 0.22f, 0.80f, 1.0f));
+        colors.m_HighlightedColor = dim(UnityEngine::Color(0.68f, 0.48f, 1.0f, 1.0f));
+        colors.m_PressedColor = dim(UnityEngine::Color(0.26f, 0.12f, 0.55f, 1.0f));
         colors.m_SelectedColor = colors.m_HighlightedColor;
         colors.m_DisabledColor = UnityEngine::Color(0.35f, 0.38f, 0.42f, 0.6f);
         colors.m_ColorMultiplier = 1.0f;
@@ -2145,7 +2206,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
         playButton->set_colors(colors);
         auto* playText = playButton->get_gameObject()->GetComponentInChildren<TMPro::TextMeshProUGUI*>();
         if (playText) {
-            playText->set_color(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f));
+            playText->set_color(dim(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f)));
             playText->set_enableWordWrapping(false);
             playText->set_alignment(TMPro::TextAlignmentOptions::Center);
             gPlayButtonLabel = playText;
@@ -2162,9 +2223,9 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
         centerButtonRect(practiceButton, UnityEngine::Vector2(-8.0f, -35.3f), UnityEngine::Vector2(24.0f, 7.4f));
         BSML::Lite::SetButtonTextSize(practiceButton, 3.4f);
         auto colors = practiceButton->get_colors();
-        colors.m_NormalColor = UnityEngine::Color(0.05f, 0.55f, 0.25f, 1.0f);
-        colors.m_HighlightedColor = UnityEngine::Color(0.20f, 0.90f, 0.45f, 1.0f);
-        colors.m_PressedColor = UnityEngine::Color(0.02f, 0.35f, 0.15f, 1.0f);
+        colors.m_NormalColor = dim(UnityEngine::Color(0.05f, 0.55f, 0.25f, 1.0f));
+        colors.m_HighlightedColor = dim(UnityEngine::Color(0.20f, 0.90f, 0.45f, 1.0f));
+        colors.m_PressedColor = dim(UnityEngine::Color(0.02f, 0.35f, 0.15f, 1.0f));
         colors.m_SelectedColor = colors.m_HighlightedColor;
         colors.m_DisabledColor = UnityEngine::Color(0.35f, 0.38f, 0.42f, 0.6f);
         colors.m_ColorMultiplier = 1.0f;
@@ -2172,7 +2233,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
         practiceButton->set_colors(colors);
         auto* practiceText = practiceButton->get_gameObject()->GetComponentInChildren<TMPro::TextMeshProUGUI*>();
         if (practiceText) {
-            practiceText->set_color(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f));
+            practiceText->set_color(dim(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f)));
             practiceText->set_enableWordWrapping(false);
             practiceText->set_alignment(TMPro::TextAlignmentOptions::Center);
         }
@@ -2188,9 +2249,9 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
         centerButtonRect(downloadButton, UnityEngine::Vector2(25.0f, -35.3f), UnityEngine::Vector2(38.0f, 7.4f));
         BSML::Lite::SetButtonTextSize(downloadButton, 3.2f);
         auto colors = downloadButton->get_colors();
-        colors.m_NormalColor = UnityEngine::Color(0.02f, 0.52f, 0.72f, 1.0f);
-        colors.m_HighlightedColor = UnityEngine::Color(0.15f, 0.85f, 1.0f, 1.0f);
-        colors.m_PressedColor = UnityEngine::Color(0.0f, 0.32f, 0.50f, 1.0f);
+        colors.m_NormalColor = dim(UnityEngine::Color(0.02f, 0.52f, 0.72f, 1.0f));
+        colors.m_HighlightedColor = dim(UnityEngine::Color(0.15f, 0.85f, 1.0f, 1.0f));
+        colors.m_PressedColor = dim(UnityEngine::Color(0.0f, 0.32f, 0.50f, 1.0f));
         colors.m_SelectedColor = colors.m_HighlightedColor;
         colors.m_DisabledColor = UnityEngine::Color(0.35f, 0.38f, 0.42f, 0.6f);
         colors.m_ColorMultiplier = 1.0f;
@@ -2198,7 +2259,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
         downloadButton->set_colors(colors);
         auto* buttonText = downloadButton->get_gameObject()->GetComponentInChildren<TMPro::TextMeshProUGUI*>();
         if (buttonText) {
-            buttonText->set_color(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f));
+            buttonText->set_color(dim(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f)));
             buttonText->set_enableWordWrapping(false);
             buttonText->set_alignment(TMPro::TextAlignmentOptions::Center);
         }
@@ -2213,7 +2274,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     if (statusText) {
         statusText->set_alignment(TMPro::TextAlignmentOptions::Center);
         statusText->set_enableWordWrapping(false);
-        statusText->set_color(kColorMuted);
+        statusText->set_color(dim(kColorMuted));
         statusText->set_raycastTarget(false);
         gStatusText = statusText;
     }

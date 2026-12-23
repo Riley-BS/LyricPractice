@@ -32,6 +32,7 @@ namespace LyricPractice
     {
         public bool enabled = true;
         public float scale = 1.0f;
+        public float brightness = 0.75f;
         public bool moved = false;
         public float posX = 0f, posY = 0f, posZ = 0f;
         public float rotX = 0f, rotY = 0f, rotZ = 0f;
@@ -56,6 +57,9 @@ namespace LyricPractice
                             break;
                         case "scale":
                             if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) s.scale = f;
+                            break;
+                        case "brightness":
+                            if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out f)) s.brightness = f;
                             break;
                         case "moved":
                             s.moved = value.Length > 0 && value[0] != '0';
@@ -87,7 +91,9 @@ namespace LyricPractice
             }
             if (s.scale < 0.4f) s.scale = 0.4f;
             if (s.scale > 2.0f) s.scale = 2.0f;
-            Plugin.Log?.Info("Loaded settings: enabled=" + s.enabled + ", scale=" + s.scale.ToString("0.00", CultureInfo.InvariantCulture) + ", moved=" + s.moved);
+            if (s.brightness < 0.4f) s.brightness = 0.4f;
+            if (s.brightness > 1.0f) s.brightness = 1.0f;
+            Plugin.Log?.Info("Loaded settings: enabled=" + s.enabled + ", scale=" + s.scale.ToString("0.00", CultureInfo.InvariantCulture) + ", brightness=" + s.brightness.ToString("0.00", CultureInfo.InvariantCulture) + ", moved=" + s.moved);
             return s;
         }
 
@@ -100,6 +106,7 @@ namespace LyricPractice
                 File.WriteAllText(ModPaths.SettingsPath,
                     "enabled=" + (enabled ? 1 : 0) + "\n" +
                     "scale=" + scale.ToString("R", inv) + "\n" +
+                    "brightness=" + brightness.ToString("R", inv) + "\n" +
                     "moved=" + (moved ? 1 : 0) + "\n" +
                     "posX=" + posX.ToString("R", inv) + "\n" +
                     "posY=" + posY.ToString("R", inv) + "\n" +

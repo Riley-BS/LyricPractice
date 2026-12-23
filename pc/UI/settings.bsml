@@ -4,6 +4,8 @@
     <button text="Turn lyrics panel On / Off" on-click="toggleEnabled" />
     <button text="Panel bigger" on-click="bigger" />
     <button text="Panel smaller" on-click="smaller" />
+    <button text="Panel brighter" on-click="brighter" />
+    <button text="Panel dimmer" on-click="dimmer" />
     <button text="Reset panel position" on-click="resetPos" />
   </vertical>
 </settings-container>

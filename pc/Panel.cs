@@ -29,6 +29,19 @@ namespace LyricPractice
         static readonly Color ColorSelected = new Color(1.0f, 1.0f, 1.0f, 1f);
         static readonly Color ColorMuted = new Color(0.62f, 0.76f, 0.92f, 1f);
         static readonly Color ColorStatus = new Color(0.60f, 0.95f, 0.85f, 1f);
+        static readonly Color ColorTime = new Color(0.40f, 0.90f, 1.0f, 1f);
+
+        static float Brightness => settings != null ? Mathf.Clamp(settings.brightness, 0.4f, 1f) : 0.75f;
+
+        // Scales a color by the panel brightness. Keep colors below the bloom threshold so
+        // bloom post-processing and bloom mods do not make the panel too bright or blurry.
+        static Color Dim(Color c)
+        {
+            float b = Brightness;
+            return new Color(c.r * b, c.g * b, c.b * b, c.a);
+        }
+
+        static string HexColor(Color c) => ColorUtility.ToHtmlStringRGB(c);
 
         class Row
         {
@@ -178,7 +191,8 @@ namespace LyricPractice
             if (settings == null) return "LyricPractice";
             return "Panel: " + (settings.enabled ? "On" : "Off") +
                    "   Size: " + settings.scale.ToString("0.00", CultureInfo.InvariantCulture) +
-                   "x   Position: " + (settings.moved ? "custom" : "auto");
+                   "x   Brightness: " + Brightness.ToString("0.00", CultureInfo.InvariantCulture) +
+                   "   Position: " + (settings.moved ? "custom" : "auto");
         }
 
         public static void ToggleEnabledSetting()
@@ -204,6 +218,17 @@ namespace LyricPractice
             if (settings.scale < 0.5f) settings.scale = 0.5f;
             settings.Save();
             ApplyPanelScale();
+        }
+
+        public static void BrightnessSetting(float delta)
+        {
+            if (settings == null) return;
+            settings.brightness = Mathf.Clamp(settings.brightness + delta, 0.4f, 1f);
+            settings.Save();
+            if (thisController != null)
+            {
+                RebuildPanel(thisLines, "");
+            }
         }
 
         public static void ResetPositionSetting()
@@ -249,7 +274,7 @@ namespace LyricPractice
             if (statusText != null)
             {
                 statusText.text = status;
-                statusText.color = string.IsNullOrEmpty(status) ? ColorMuted : ColorStatus;
+                statusText.color = Dim(string.IsNullOrEmpty(status) ? ColorMuted : ColorStatus);
             }
             if (!string.IsNullOrEmpty(status)) Plugin.Log?.Info("Lyrics: " + status);
         }
@@ -257,7 +282,7 @@ namespace LyricPractice
         static string RowLabel(string plain, float time, bool selected)
         {
             // Keep the time indented from the list edge so it is never clipped.
-            return (selected ? ">  " : "   ") + "<color=#66E6FF>" + LyricsUtil.FormatTime(time) + "</color>   " + plain;
+            return (selected ? ">  " : "   ") + "<color=#" + HexColor(Dim(ColorTime)) + ">" + LyricsUtil.FormatTime(time) + "</color>   " + plain;
         }
 
         static string FlattenText(string text)
@@ -275,7 +300,7 @@ namespace LyricPractice
                 if (row.text == null) continue;
                 bool selected = i == index;
                 row.text.text = RowLabel(row.plain, row.time, selected);
-                row.text.color = selected ? ColorSelected : ColorLyric;
+                row.text.color = Dim(selected ? ColorSelected : ColorLyric);
             }
         }
 
@@ -401,7 +426,7 @@ namespace LyricPractice
             Stretch(frameRaw.rectTransform);
 
             // Top row: gradient title, then the song name.
-            string titleText = WaveTex.GradientText("LYRICPRACTICE");
+            string titleText = WaveTex.GradientText("LYRICPRACTICE", Brightness);
             headerText = CreateText(screenTransform, titleText, 5.4f, new Vector2(0f, 35.4f), new Vector2(92f, 6.2f),
                                     Color.white, TextAlignmentOptions.Center, true, false);
             headerText.raycastTarget = false;
@@ -604,7 +629,7 @@ namespace LyricPractice
             catch { }
             tmp.fontSize = fontSize;
             if (bold) tmp.fontStyle = FontStyles.Bold;
-            tmp.color = color;
+            tmp.color = Dim(color);
             tmp.alignment = align;
             tmp.enableWordWrapping = wrap;
             tmp.raycastTarget = false;
@@ -617,7 +642,8 @@ namespace LyricPractice
             var rt = NewRect(parent, name);
             var raw = rt.gameObject.AddComponent<RawImage>();
             raw.texture = tex;
-            raw.color = Color.white;
+            float tint = Brightness;
+            raw.color = new Color(tint, tint, tint, 1f);
             raw.raycastTarget = raycast;
             return raw;
         }
@@ -643,11 +669,11 @@ namespace LyricPractice
             btn.targetGraphic = img;
             btn.transition = Selectable.Transition.ColorTint;
             var cb = btn.colors;
-            cb.normalColor = normal;
-            cb.highlightedColor = highlighted;
-            cb.pressedColor = pressed;
-            cb.selectedColor = highlighted;
-            cb.disabledColor = new Color(0.35f, 0.38f, 0.42f, 0.6f);
+            cb.normalColor = Dim(normal);
+            cb.highlightedColor = Dim(highlighted);
+            cb.pressedColor = Dim(pressed);
+            cb.selectedColor = Dim(highlighted);
+            cb.disabledColor = Dim(new Color(0.35f, 0.38f, 0.42f, 0.6f));
             cb.colorMultiplier = 1f;
             cb.fadeDuration = 0.1f;
             btn.colors = cb;
@@ -966,7 +992,7 @@ namespace LyricPractice
         {
             if (mapHeader == null) return;
             if (time < 0f) time = 0f;
-            mapHeader.text = "<color=#66E6FF>PREVIEW</color>  " + LyricsUtil.FormatTime(time) + "  /  " +
+            mapHeader.text = "<color=#" + HexColor(Dim(ColorTime)) + ">PREVIEW</color>  " + LyricsUtil.FormatTime(time) + "  /  " +
                              LyricsUtil.FormatTime(PreviewSongLength());
         }
 

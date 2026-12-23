@@ -36,7 +36,7 @@ namespace LyricPractice
             return v.ToString("X2");
         }
 
-        public static string GradientText(string text)
+        public static string GradientText(string text, float brightness = 1f)
         {
             var sb = new StringBuilder();
             int n = text.Length;
@@ -45,9 +45,9 @@ namespace LyricPractice
                 float f = n > 1 ? (float)i / (n - 1) : 0f;
                 Color c = NeonGradient(f);
                 sb.Append("<color=#");
-                sb.Append(ToHex2((int)(c.r * 255f + 0.5f)));
-                sb.Append(ToHex2((int)(c.g * 255f + 0.5f)));
-                sb.Append(ToHex2((int)(c.b * 255f + 0.5f)));
+                sb.Append(ToHex2((int)(c.r * brightness * 255f + 0.5f)));
+                sb.Append(ToHex2((int)(c.g * brightness * 255f + 0.5f)));
+                sb.Append(ToHex2((int)(c.b * brightness * 255f + 0.5f)));
                 sb.Append('>');
                 sb.Append(text[i]);
                 sb.Append("</color>");
