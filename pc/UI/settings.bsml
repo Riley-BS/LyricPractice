@@ -1,0 +1,9 @@
+<settings-container>
+  <vertical child-control-height="false" spacing="1" pad="2">
+    <text id="infoText" text="LyricPractice" align="Center" font-size="4" />
+    <button text="Turn lyrics panel On / Off" on-click="toggleEnabled" />
+    <button text="Panel bigger" on-click="bigger" />
+    <button text="Panel smaller" on-click="smaller" />
+    <button text="Reset panel position" on-click="resetPos" />
+  </vertical>
+</settings-container>

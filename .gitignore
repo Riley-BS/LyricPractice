@@ -76,3 +76,7 @@ restore.log
 build.log
 build2.log
 build_config.log
+
+# PC build output
+pc/bin/
+pc/obj/

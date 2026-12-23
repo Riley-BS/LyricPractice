@@ -1,8 +1,8 @@
 # LyricPractice
 
-A Beat Saber **Quest** mod that brings synced lyrics and a song preview waveform to the Practice Mode setup screen.
+A Beat Saber mod that brings synced lyrics and a song preview waveform to the Practice Mode setup screen. There are two builds: **Quest** (C++ / Scotland2) and **PC** (C# / BSIPA).
 
-Target: Beat Saber `1.40.8_7379` (Quest standalone, Scotland2 mod loader).
+Targets: Beat Saber `1.40.8_7379` on Quest, and Beat Saber `1.40.8` on PC with BSIPA 4.3.6 and BSML 1.14.0.
 
 ## Features
 
@@ -20,9 +20,19 @@ Target: Beat Saber `1.40.8_7379` (Quest standalone, Scotland2 mod loader).
   - `/sdcard/CustomLevels`
 - **Remembers the last played song** — saved to `/sdcard/ModData/com.beatgames.beatsaber/Mods/LyricPractice/recent.txt`.
 
-The waveform is decoded from the song file (`song.egg` / `.ogg`) in the custom level folder with [stb_vorbis](https://github.com/nothings/stb) (public domain). Built-in songs have no audio file on the headset, so they show "No preview.".
+The waveform is decoded from the song file (`song.egg` / `.ogg`) in the custom level folder (stb_vorbis on Quest, [NVorbis](https://github.com/ioctlLR/NVorbis) on PC). Built-in songs have no audio file on disk, so they show "No preview.".
 
-## Install
+## Install (PC)
+
+1. Install BSIPA and BSML 1.14.0+bs.1.40.9 for Beat Saber 1.40.8.
+2. Unpack `LyricPractice-0.1.0-bs1.40.8.zip` into the Beat Saber folder. It adds:
+   - `Plugins/LyricPractice.dll`
+   - `Libs/NVorbis.dll`
+3. Start Beat Saber. The panel opens beside the Practice menu.
+
+On PC the mod looks for custom levels in `Beat Saber_Data/CustomLevels` and `Beat Saber_Data/CustomWIPLevels`. Settings are saved to `UserData/LyricPractice/settings.txt`. The settings tab is **Options → Mod Settings → LyricPractice**.
+
+## Install (Quest)
 
 Install `LyricPractice.qmod` with [ModsBeforeFriday](https://mbf.tools) or [QuestPatcher](https://questpatcher.com).
 
@@ -33,7 +43,7 @@ The mod needs these mods too (the QMOD lists them as dependencies):
 - `custom-types` 0.18.4 or newer
 - `bsml` 0.4.55 or newer
 
-## Build
+## Build (Quest)
 
 Requirements: QPM, Android NDK r27d, CMake, Ninja and PowerShell 7 (for the QPM scripts).
 
@@ -54,19 +64,35 @@ qpm qmod zip --skip_build --offline -i ./build ./LyricPractice.qmod
 
 The only third-party code in this repo is `third_party/stb_vorbis.c` (used by `src/preview_audio.c`).
 
+## Build (PC)
+
+Requirements: .NET SDK (6 or newer), a BSIPA-patched Beat Saber 1.40.8 install with BSML 1.14.x in `Plugins/BSML.dll`.
+
+```bash
+dotnet build pc/LyricPractice.csproj -c Release -p:BeatSaberDir="C:/Program Files (x86)/Steam/steamapps/common/Beat Saber"
+```
+
+This makes `pc/bin/Release/LyricPractice.dll` and the zip `pc/bin/Release/zip/LyricPractice-0.1.0-bs1.40.8.zip`. Add `-p:CopyToPlugins=true` to also copy the DLL into the game's `Plugins` folder. The build needs NuGet packages `Microsoft.NETFramework.ReferenceAssemblies`, `BepInEx.AssemblyPublicizer.MSBuild` and `NVorbis`.
+
 ## Project layout
 
 | Path | What it does |
 | --- | --- |
-| `src/main.cpp` | Mod setup, hooks for the Practice menu, gameplay session and recent song |
-| `src/panel.cpp` | Lyrics panel, waveform bar, preview playback, drag handling, settings tab |
-| `src/preview_audio.c` | Waveform peak decode from `.egg` / `.ogg` files (stb_vorbis) |
-| `src/lyrics.cpp` | LRC / SRT / JSON parsers and LRCLIB search / response parsing |
-| `src/recent_song.cpp` | Recently played song record |
-| `include/` | Headers |
+| `src/main.cpp` | Quest mod setup, hooks for the Practice menu, gameplay session and recent song |
+| `src/panel.cpp` | Quest lyrics panel, waveform bar, preview playback, drag handling, settings tab |
+| `src/preview_audio.c` | Quest waveform peak decode from `.egg` / `.ogg` files (stb_vorbis) |
+| `src/lyrics.cpp` | Quest LRC / SRT / JSON parsers and LRCLIB search / response parsing |
+| `src/recent_song.cpp` | Quest recently played song record |
+| `include/` | Quest headers |
 | `third_party/` | `stb_vorbis.c` |
+| `pc/Plugin.cs` | PC BSIPA plugin, Harmony patches for the Practice menu |
+| `pc/Panel.cs` | PC lyrics panel, waveform bar, preview playback, drag handling |
+| `pc/Waveform.cs` | PC waveform textures and NVorbis decode |
+| `pc/Lyrics.cs` | PC LRC / SRT / JSON parsers, LRCLIB and custom level lookup |
+| `pc/Settings.cs`, `pc/SettingsHost.cs`, `pc/UI/settings.bsml` | PC settings storage and Mod Settings tab |
+| `pc/LyricPractice.csproj`, `pc/manifest.json` | PC project and BSIPA manifest |
 
-## Debug
+## Debug (Quest)
 
 Copy the library to the headset while the game is closed, then read the log:
 
@@ -78,4 +104,4 @@ adb shell cat /sdcard/ModData/com.beatgames.beatsaber/logs2/lyricpractice.log
 ## Credits
 
 - Lyrics from [LRCLIB](https://lrclib.net).
-- Audio decode with [stb_vorbis](https://github.com/nothings/stb) by Sean Barrett (public domain).
+- Audio decode with [stb_vorbis](https://github.com/nothings/stb) by Sean Barrett (public domain) on Quest and [NVorbis](https://github.com/ioctlLR/NVorbis) on PC.

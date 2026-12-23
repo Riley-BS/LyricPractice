@@ -1,0 +1,86 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- PC (Beat Saber 1.40.8) build of LyricPractice.
+       Set BeatSaberDir to a BSIPA-patched Beat Saber 1.40.8 install (with BSML 1.14.x in
+       Plugins/BSML.dll), or pass -p:BeatSaberDir=... on the command line. -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>LyricPractice</AssemblyName>
+    <RootNamespace>LyricPractice</RootNamespace>
+    <Version>0.1.0</Version>
+    <GameVersion>1.40.8</GameVersion>
+    <DebugType>portable</DebugType>
+    <OutputPath>bin\$(Configuration)\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <BeatSaberDir Condition="'$(BeatSaberDir)' == ''">$(BEAT_SABER_DIR)</BeatSaberDir>
+    <CopyToPlugins Condition="'$(CopyToPlugins)' == ''">false</CopyToPlugins>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="IPA.Loader" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/IPA.Loader.dll" Private="false" />
+    <Reference Include="Main" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/Main.dll" Private="false">
+      <Publicize>true</Publicize>
+    </Reference>
+    <Reference Include="HMUI" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/HMUI.dll" Private="false">
+      <Publicize>true</Publicize>
+    </Reference>
+    <Reference Include="DataModels" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/DataModels.dll" Private="false" />
+    <Reference Include="BeatSaber.ViewSystem" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/BeatSaber.ViewSystem.dll" Private="false" />
+    <Reference Include="BeatmapCore" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/BeatmapCore.dll" Private="false" />
+    <Reference Include="HMLib" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/HMLib.dll" Private="false" />
+    <Reference Include="VRUI" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/VRUI.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/0Harmony.dll" Private="false" />
+    <Reference Include="Newtonsoft.Json" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/Newtonsoft.Json.dll" Private="false" />
+    <Reference Include="BSML" HintPath="$(BeatSaberDir)/Plugins/BSML.dll" Private="false" />
+    <Reference Include="Unity.TextMeshPro" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/Unity.TextMeshPro.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="UnityEngine.UI" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/UnityEngine.UI.dll" Private="false" />
+    <Reference Include="UnityEngine.UIModule" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/UnityEngine.UIModule.dll" Private="false" />
+    <Reference Include="UnityEngine.UnityWebRequestModule" HintPath="$(BeatSaberDir)/Beat Saber_Data/Managed/UnityEngine.UnityWebRequestModule.dll" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="BepInEx.AssemblyPublicizer.MSBuild" Version="0.4.3" PrivateAssets="all" />
+    <PackageReference Include="NVorbis" Version="0.9.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="manifest.json" LogicalName="LyricPractice.manifest.json" />
+    <EmbeddedResource Include="UI/settings.bsml" LogicalName="LyricPractice.UI.settings.bsml" />
+  </ItemGroup>
+
+  <Target Name="CheckBeatSaberDir" BeforeTargets="ResolveAssemblyReferences"
+          Condition="'$(BeatSaberDir)' == '' Or !Exists('$(BeatSaberDir)/Beat Saber_Data/Managed/IPA.Loader.dll')">
+    <Error Text="BeatSaberDir is not set or is not a BSIPA-patched Beat Saber install (IPA.Loader.dll not found under Beat Saber_Data/Managed). Pass -p:BeatSaberDir=..." />
+  </Target>
+
+  <Target Name="CheckBSML" BeforeTargets="ResolveAssemblyReferences"
+          Condition="!Exists('$(BeatSaberDir)/Plugins/BSML.dll')">
+    <Error Text="BSML.dll was not found in Beat Saber/Plugins. Install BSML and build again." />
+  </Target>
+
+  <!-- Optional: copy the DLL straight into Plugins for quick testing. -->
+  <Target Name="CopyToPlugins" AfterTargets="Build"
+          Condition="'$(CopyToPlugins)' == 'true' And Exists('$(BeatSaberDir)/Plugins')">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(BeatSaberDir)/Plugins" />
+  </Target>
+
+  <!-- Release: zip laid out for unpacking into the Beat Saber folder. -->
+  <Target Name="PackageZip" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
+    <PropertyGroup>
+      <StageDir>$(OutputPath)zip/stage/</StageDir>
+      <ZipPath>$(OutputPath)zip/LyricPractice-$(Version)-bs$(GameVersion).zip</ZipPath>
+    </PropertyGroup>
+    <RemoveDir Directories="$(StageDir)" />
+    <MakeDir Directories="$(StageDir)Plugins" />
+    <MakeDir Directories="$(StageDir)Libs" />
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(StageDir)Plugins" />
+    <Copy SourceFiles="$(OutputPath)NVorbis.dll" DestinationFolder="$(StageDir)Libs" />
+    <ZipDirectory SourceDirectory="$(StageDir)" DestinationFile="$(ZipPath)" Overwrite="true" />
+    <Message Importance="high" Text="Packaged $(ZipPath)" />
+  </Target>
+
+</Project>
