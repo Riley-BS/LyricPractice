@@ -22,6 +22,7 @@
 #include "bsml/shared/BSML.hpp"
 #include "bsml/shared/BSML/FloatingScreen/FloatingScreen.hpp"
 #include "bsml/shared/BSML/Components/ExternalComponents.hpp"
+#include "bsml/shared/Helpers/getters.hpp"
 #include "bsml/shared/BSML-Lite/Creation/Buttons.hpp"
 #include "TMPro/TMP_Text.hpp"
 #include "TMPro/TextMeshProUGUI.hpp"
@@ -318,10 +319,14 @@ UnityEngine::Color textureTint() {
     return UnityEngine::Color(b, b, b, 1.0f);
 }
 
-// The waveform bar gets a stronger dim so bloom does not turn it white.
-UnityEngine::Color waveTint() {
-    float b = panelBrightness() * 0.66f;
-    return UnityEngine::Color(b, b, b, 1.0f);
+// Beat Saber's bloom (and GraphicsTweaks Bloom) reads the framebuffer alpha channel
+// as glow. Unity's default UI material writes alpha 1 for our opaque textures, so the
+// raw images glow white. Use the game's no-glow UI material, which blends the color
+// normally but writes no glow alpha.
+void useNoGlowMaterial(UnityEngine::UI::RawImage* raw) {
+    if (!raw) return;
+    auto* material = BSML::Helpers::GetUINoGlowMat();
+    if (material) raw->set_material(material);
 }
 
 std::string hexColor(UnityEngine::Color c) {
@@ -1068,6 +1073,7 @@ void addGlowLine(UnityEngine::Transform* parent, UnityEngine::Texture2D* tex, fl
         raw->set_texture(tex);
         raw->set_raycastTarget(false);
         raw->set_color(textureTint());
+        useNoGlowMaterial(raw);
     }
     go->SetActive(true);
 }
@@ -2161,6 +2167,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
                 frameRaw->set_texture(gFrameTexture.ptr());
                 frameRaw->set_raycastTarget(false);
                 frameRaw->set_color(textureTint());
+                useNoGlowMaterial(frameRaw);
             }
             frameGo->SetActive(true);
         }
@@ -2339,10 +2346,12 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
             if (raw) {
                 raw->set_texture(gMapTexture.ptr());
                 raw->set_raycastTarget(true);
-                raw->set_color(waveTint());
+                raw->set_color(textureTint());
+                useNoGlowMaterial(raw);
             }
             barGo->AddComponent<LyricPractice::PreviewBarGrabber*>();
             barGo->SetActive(true);
+            PaperLogger.info("Panel raw images use no-glow material: {}", BSML::Helpers::GetUINoGlowMat() ? "yes" : "no");
         }
     }
 
