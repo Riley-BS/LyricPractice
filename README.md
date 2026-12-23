@@ -26,7 +26,7 @@ The waveform is decoded from the song file (`song.egg` / `.ogg`) in the custom l
 ## Install (PC)
 
 1. Install BSIPA and BSML 1.14.0+bs.1.40.9 for Beat Saber 1.40.8.
-2. Unpack `LyricPractice-0.1.1-bs1.40.8.zip` into the Beat Saber folder. It adds:
+2. Unpack `LyricPractice-0.1.2-bs1.40.8.zip` into the Beat Saber folder. It adds:
    - `Plugins/LyricPractice.dll`
    - `Libs/NVorbis.dll`
 3. Start Beat Saber. The panel opens beside the Practice menu.
@@ -73,7 +73,7 @@ Requirements: .NET SDK (6 or newer), a BSIPA-patched Beat Saber 1.40.8 install w
 dotnet build pc/LyricPractice.csproj -c Release -p:BeatSaberDir="C:/Program Files (x86)/Steam/steamapps/common/Beat Saber"
 ```
 
-This makes `pc/bin/Release/LyricPractice.dll` and the zip `pc/bin/Release/zip/LyricPractice-0.1.1-bs1.40.8.zip`. Add `-p:CopyToPlugins=true` to also copy the DLL into the game's `Plugins` folder. The build needs NuGet packages `Microsoft.NETFramework.ReferenceAssemblies`, `BepInEx.AssemblyPublicizer.MSBuild` and `NVorbis`.
+This makes `pc/bin/Release/LyricPractice.dll` and the zip `pc/bin/Release/zip/LyricPractice-0.1.2-bs1.40.8.zip`. Add `-p:CopyToPlugins=true` to also copy the DLL into the game's `Plugins` folder. The build needs NuGet packages `Microsoft.NETFramework.ReferenceAssemblies`, `BepInEx.AssemblyPublicizer.MSBuild` and `NVorbis`.
 
 ## Project layout
 

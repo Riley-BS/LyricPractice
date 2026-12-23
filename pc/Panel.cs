@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using BeatSaberMarkupLanguage;
 using BeatSaberMarkupLanguage.FloatingScreen;
+using HMUI;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -101,6 +102,8 @@ namespace LyricPractice
         static bool barTriggerSeen = false;
 
         static float lastWatchTime = -100f;
+        static float lastDeactivateTime = -100f;
+        static float lastNoMenuTime = -100f;
 
         public static void Init(ModSettings s)
         {
@@ -126,6 +129,7 @@ namespace LyricPractice
                 return;
             }
             practiceMenuActive = false;
+            lastDeactivateTime = Time.unscaledTime;
             Hide();
         }
 
@@ -161,27 +165,147 @@ namespace LyricPractice
             Show(songName, songAuthor, lines, lines.Count > 0, folder, controller);
         }
 
+        static PracticeViewController FindActivePracticeController()
+        {
+            var all = Resources.FindObjectsOfTypeAll<PracticeViewController>();
+            if (all == null) return null;
+            for (int i = 0; i < all.Length; i++)
+            {
+                var c = all[i];
+                if (c == null) continue;
+                var go = c.gameObject;
+                if (go == null || !go.activeInHierarchy) continue;
+                return c;
+            }
+            return null;
+        }
+
         static void WatchPracticeMenu()
         {
-            if (settings == null || !settings.enabled) return;
-            float now = Time.time;
-            if (now - lastWatchTime < 0.5f) return;
+            if (settings == null) return;
+            float now = Time.unscaledTime;
+            if (now - lastWatchTime < 0.25f) return;
             lastWatchTime = now;
+
+            // Do not depend only on the Harmony hooks: find an active practice menu
+            // controller here too. This also opens the panel when DidActivate ran
+            // before the song level or practice settings were ready.
+            var activeController = FindActivePracticeController();
+            if (activeController != null)
+            {
+                lastController = activeController;
+                practiceMenuActive = true;
+                lastNoMenuTime = -100f;
+            }
+            else if (lastNoMenuTime < 0f)
+            {
+                lastNoMenuTime = now;
+            }
+
+            if (!settings.enabled)
+            {
+                if (screen != null) Hide();
+                return;
+            }
             if (screen != null && (!practiceMenuActive || thisController == null))
             {
                 Plugin.Log?.Info("Practice watcher: closing the lyrics panel");
                 Hide();
                 return;
             }
+            // No active practice menu for a while: close the panel even if a hook
+            // was skipped somehow.
+            if (screen != null && activeController == null && now - lastNoMenuTime > 1.5f)
+            {
+                Plugin.Log?.Info("Practice watcher: practice menu is gone, closing the lyrics panel");
+                practiceMenuActive = false;
+                Hide();
+                return;
+            }
             if (screen != null) return;
-            if (!practiceMenuActive || lastController == null) return;
-            var controller = lastController;
+            if (!practiceMenuActive) return;
+            var controller = activeController != null ? activeController : lastController;
             if (controller == null) return;
             var go = controller.gameObject;
             if (go == null || !go.activeInHierarchy) return;
             if (controller._beatmapLevel == null || controller._practiceSettings == null) return;
+            if (activeController == null && now - lastDeactivateTime < 1.0f) return;
             Plugin.Log?.Info("Practice watcher: practice menu is active, opening the lyrics panel");
             OpenForController(controller);
+        }
+
+        // True when all four corners of the panel are inside a 40 degree cone in
+        // front of the camera. Used to keep the panel on screen.
+        static bool PanelInView(Vector3 pos, Quaternion rot, Camera camera, float halfW, float halfH)
+        {
+            if (camera == null) return false;
+            Transform ct = camera.transform;
+            Vector3 camPos = ct.position;
+            Vector3 fwd = ct.forward, right = ct.right, up = ct.up;
+            for (int sx = -1; sx <= 1; sx += 2)
+            {
+                for (int sy = -1; sy <= 1; sy += 2)
+                {
+                    Vector3 corner = pos + rot * new Vector3(sx * halfW, sy * halfH, 0f);
+                    Vector3 d = corner - camPos;
+                    float depth = Vector3.Dot(d, fwd);
+                    if (depth < 0.4f) return false;
+                    float tx = Mathf.Abs(Vector3.Dot(d, right)) / depth;
+                    float ty = Mathf.Abs(Vector3.Dot(d, up)) / depth;
+                    if (tx > 0.84f || ty > 0.84f) return false;
+                }
+            }
+            return true;
+        }
+
+        static bool IsUsableCamera(Camera c)
+        {
+            return c != null && c.isActiveAndEnabled && c.targetTexture == null &&
+                   c.gameObject != null && c.gameObject.activeInHierarchy;
+        }
+
+        // Finds the camera that the player sees through. The VR eye camera wins over
+        // other cameras (menu, screenshots, desktop view).
+        static Camera FindPlayerCamera()
+        {
+            var all = Camera.allCameras;
+            if (all != null)
+            {
+                for (int i = 0; i < all.Length; i++)
+                {
+                    var c = all[i];
+                    if (IsUsableCamera(c) && c.stereoTargetEye == StereoTargetEyeMask.Both) return c;
+                }
+                for (int i = 0; i < all.Length; i++)
+                {
+                    var c = all[i];
+                    if (IsUsableCamera(c) && c.stereoTargetEye != StereoTargetEyeMask.None) return c;
+                }
+            }
+            var main = Camera.main;
+            if (IsUsableCamera(main)) return main;
+            if (all != null)
+            {
+                for (int i = 0; i < all.Length; i++)
+                {
+                    var c = all[i];
+                    if (IsUsableCamera(c) && c.name != null && c.name.IndexOf("Main", StringComparison.OrdinalIgnoreCase) >= 0) return c;
+                }
+                for (int i = 0; i < all.Length; i++)
+                {
+                    if (IsUsableCamera(all[i])) return all[i];
+                }
+            }
+            var found = Resources.FindObjectsOfTypeAll<Camera>();
+            if (found != null)
+            {
+                for (int i = 0; i < found.Length; i++)
+                {
+                    var c = found[i];
+                    if (IsUsableCamera(c) && c.stereoTargetEye != StereoTargetEyeMask.None) return c;
+                }
+            }
+            return null;
         }
 
         // ---- Settings tab actions ----
@@ -332,67 +456,116 @@ namespace LyricPractice
 
             if (settings == null || !settings.enabled) return;
 
-            // Put the panel next to the practice menu, in the same plane and at the
-            // same angle as the menu. A saved position (after the user drags it) wins.
+            // Put the panel in the player's view. A saved position (after the user
+            // drags it) wins. Otherwise try beside the practice menu, and fall back
+            // to a fixed spot in front of the player's camera. Every automatic spot
+            // is checked to be inside the view so the panel can not be off-screen.
+            float panelHalfW = ScreenWidth * 0.01f * settings.scale;
+            float panelHalfH = ScreenHeight * 0.01f * settings.scale;
+            Camera camera = FindPlayerCamera();
+            Vector3 camPos = camera != null ? camera.transform.position : Vector3.zero;
+            Vector3 camFwd = camera != null ? camera.transform.forward : Vector3.forward;
+            Vector3 camRight = camera != null ? camera.transform.right : Vector3.right;
+            float camYaw = camera != null ? camera.transform.rotation.eulerAngles.y : 0f;
+
             Vector3 position = new Vector3(1.35f, 1.95f, 1.75f);
             Quaternion rotation = Quaternion.identity;
             bool placed = false;
+            string placeSource = "default";
             if (settings.moved)
             {
                 position = new Vector3(settings.posX, settings.posY, settings.posZ);
                 rotation = Quaternion.Euler(settings.rotX, settings.rotY, settings.rotZ);
                 placed = true;
+                placeSource = "saved";
             }
-            if (!placed && controller != null)
+            if (!placed && controller != null && camera != null)
             {
                 Transform vcTransform = controller.transform;
                 if (vcTransform != null)
                 {
                     Vector3 vcPos = vcTransform.position;
-                    Quaternion vcRot = vcTransform.rotation;
+                    Vector3 vcFwd = vcTransform.forward;
                     Vector3 vcRight = vcTransform.right;
-                    float worldWidth = 0f;
-                    var vcRect = vcTransform.GetComponent<RectTransform>();
-                    if (vcRect != null)
+                    Vector3 toMenu = vcPos - camPos;
+                    float menuDist = toMenu.magnitude;
+                    // Only trust the practice menu transform when it sits in front of
+                    // the player, faces the player and its right side matches the
+                    // player's right side. Other setups fall back to the camera spot.
+                    bool menuOk = menuDist > 0.4f && menuDist < 8f &&
+                                  Vector3.Dot(toMenu, camFwd) > 0.35f &&
+                                  Vector3.Dot(vcFwd, camFwd) > 0.25f &&
+                                  Vector3.Dot(vcRight, camRight) > 0.25f;
+                    if (menuOk)
                     {
-                        Vector3 scale = vcRect.lossyScale;
-                        worldWidth = Mathf.Abs(vcRect.rect.width * scale.x);
+                        float worldWidth = 0f;
+                        var vcRect = vcTransform.GetComponent<RectTransform>();
+                        if (vcRect != null)
+                        {
+                            Vector3 scale = vcRect.lossyScale;
+                            worldWidth = Mathf.Abs(vcRect.rect.width * scale.x);
+                        }
+                        bool widthOk = worldWidth > 0.5f && worldWidth < 12f;
+                        if (!widthOk) worldWidth = 3.2f;
+                        float side = worldWidth * 0.36f;
+                        if (side < 1.3f) side = 1.3f;
+                        if (side > 2.1f) side = 2.1f;
+                        // Level angle facing the player, beside the menu and a little
+                        // closer to the player so the lyrics are easy to read.
+                        Quaternion besideRot = Quaternion.Euler(0f, camYaw, 0f);
+                        Vector3 besidePos = vcPos + camRight * side - camFwd * 0.55f;
+                        if (PanelInView(besidePos, besideRot, camera, panelHalfW, panelHalfH))
+                        {
+                            position = besidePos;
+                            rotation = besideRot;
+                            placed = true;
+                            placeSource = "beside menu";
+                            Plugin.Log?.Info("Panel beside menu: vc=(" + vcPos.x.ToString("0.00") + "," + vcPos.y.ToString("0.00") + "," +
+                                             vcPos.z.ToString("0.00") + ") width=" + worldWidth.ToString("0.00") + " widthOk=" + widthOk +
+                                             " side=" + side.ToString("0.00") + " panel=(" + position.x.ToString("0.00") + "," +
+                                             position.y.ToString("0.00") + "," + position.z.ToString("0.00") + ")");
+                        }
+                        else
+                        {
+                            Plugin.Log?.Info("Panel beside menu is outside the view, using the camera spot");
+                        }
                     }
-                    bool widthOk = worldWidth > 0.5f && worldWidth < 12f;
-                    if (!widthOk) worldWidth = 3.2f;
-                    // Same height and angle as the menu, beside its right edge and a
-                    // little closer to the player so the lyrics are easy to read.
-                    float side = worldWidth * 0.36f;
-                    if (side < 1.3f) side = 1.3f;
-                    if (side > 2.1f) side = 2.1f;
-                    float towardPlayer = 1.25f;
-                    position = vcPos + vcRight * side;
-                    Vector3 vcForward = vcTransform.forward;
-                    position += vcForward * (-towardPlayer);
-                    rotation = vcRot;
-                    placed = true;
-                    Vector3 euler = vcRot.eulerAngles;
-                    Plugin.Log?.Info("Panel beside menu: vc=(" + vcPos.x.ToString("0.00") + "," + vcPos.y.ToString("0.00") + "," +
-                                     vcPos.z.ToString("0.00") + ") width=" + worldWidth.ToString("0.00") + " widthOk=" + widthOk +
-                                     " panel=(" + position.x.ToString("0.00") + "," + position.y.ToString("0.00") + "," +
-                                     position.z.ToString("0.00") + ") euler=(" + euler.x.ToString("0") + "," + euler.y.ToString("0") + "," +
-                                     euler.z.ToString("0") + ")");
                 }
             }
             if (!placed)
             {
-                // Fallback: in front of the player, level (yaw only), a bit to the right.
-                Camera camera = Camera.main;
                 if (camera != null)
                 {
-                    Transform camTransform = camera.transform;
-                    Vector3 camEuler = camTransform.rotation.eulerAngles;
-                    rotation = Quaternion.Euler(0f, camEuler.y, 0f);
-                    position = camTransform.position;
-                    position += camTransform.forward * 2.2f;
-                    position += camTransform.right * 0.85f;
+                    // In front of the player, level (yaw only), right of center.
+                    rotation = Quaternion.Euler(0f, camYaw, 0f);
+                    position = camPos + camFwd * 2.2f + camRight * 0.75f;
+                    placed = PanelInView(position, rotation, camera, panelHalfW, panelHalfH);
+                    if (!placed)
+                    {
+                        // Closer to the center if the first spot is outside the view.
+                        position = camPos + camFwd * 2.2f + camRight * 0.35f;
+                        placed = PanelInView(position, rotation, camera, panelHalfW, panelHalfH);
+                    }
+                    if (!placed)
+                    {
+                        position = camPos + camFwd * 2.6f;
+                        rotation = Quaternion.Euler(0f, camYaw, 0f);
+                    }
+                    placeSource = "camera";
+                }
+                else
+                {
+                    // Last fallback: fixed spot in front (same as the Quest version).
+                    position = new Vector3(1.35f, 1.95f, 1.75f);
+                    rotation = Quaternion.identity;
+                    placeSource = "fixed";
                 }
             }
+            Plugin.Log?.Info("Panel placement (" + placeSource + "): pos=(" + position.x.ToString("0.00") + "," +
+                             position.y.ToString("0.00") + "," + position.z.ToString("0.00") + ") rot=(" +
+                             rotation.eulerAngles.x.ToString("0") + "," + rotation.eulerAngles.y.ToString("0") + "," +
+                             rotation.eulerAngles.z.ToString("0") + ") scale=" + settings.scale.ToString("0.00") +
+                             " camera=" + (camera != null ? camera.name : "none"));
 
             try
             {
@@ -620,7 +793,8 @@ namespace LyricPractice
             var rt = NewRect(parent, "Text");
             rt.anchoredPosition = pos;
             rt.sizeDelta = size;
-            var tmp = rt.gameObject.AddComponent<TextMeshProUGUI>();
+            // CurvedTextMeshPro draws correctly on the curved floating screen canvas.
+            var tmp = rt.gameObject.AddComponent<CurvedTextMeshPro>();
             try
             {
                 if (BeatSaberUI.MainTextFont != null) tmp.font = BeatSaberUI.MainTextFont;
@@ -1295,8 +1469,10 @@ namespace LyricPractice
     {
         void Update()
         {
-            Plugin.TryRegisterSettingsMenu();
-            LyricPanel.Tick();
+            try { Plugin.TryRegisterSettingsMenu(); }
+            catch (Exception e) { Plugin.Log?.Error("Settings menu check failed: " + e); }
+            try { LyricPanel.Tick(); }
+            catch (Exception e) { Plugin.Log?.Error("Runner update failed: " + e); }
         }
     }
 
