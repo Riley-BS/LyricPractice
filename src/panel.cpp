@@ -173,6 +173,7 @@ SessionInfo gInfo;
 bool gActive = false;
 
 SafePtrUnity<BSML::FloatingScreen> gScreen;
+bool gPanelVisible = false;
 SafePtrUnity<HMUI::CurvedTextMeshPro> gHeaderText;
 SafePtrUnity<HMUI::CurvedTextMeshPro> gStatusText;
 SafePtr<UnityEngine::Networking::UnityWebRequest> gRequest;
@@ -297,6 +298,12 @@ UnityEngine::Color dim(UnityEngine::Color c) {
 // RawImage tint for textures (frame, glow lines, waveform bar).
 UnityEngine::Color textureTint() {
     float b = panelBrightness();
+    return UnityEngine::Color(b, b, b, 1.0f);
+}
+
+// The waveform bar gets a stronger dim so bloom does not turn it white.
+UnityEngine::Color waveTint() {
+    float b = panelBrightness() * 0.66f;
     return UnityEngine::Color(b, b, b, 1.0f);
 }
 
@@ -436,12 +443,13 @@ void startDownload() {
 }
 
 void rebuildPanel(const std::vector<LyricLine>& lines, const std::string& status) {
-    // Copy first: showPracticeMenuLyrics overwrites the panel state.
+    // Copy first: the lines can be gLines itself, and showPracticeMenuLyrics clears it.
+    std::vector<LyricLine> linesCopy = lines;
     std::string songName = gSongName;
     std::string songAuthor = gSongAuthor;
     std::string folder = gSongFolder;
     auto* controller = static_cast<GlobalNamespace::PracticeViewController*>(gController);
-    showPracticeMenuLyrics(songName, songAuthor, lines, true, folder, controller);
+    showPracticeMenuLyrics(songName, songAuthor, linesCopy, true, folder, controller);
     setStatus(status);
 }
 
@@ -1083,17 +1091,17 @@ void drawWaveTexture() {
                 int ad = std::abs(dy);
                 if (ad > half) {
                     float g = 1.0f - static_cast<float>(ad - half) / static_cast<float>(glowExt + 1);
-                    blend(x, yy, UnityEngine::Color(1.0f, 0.22f, 0.38f, 1.0f), 0.30f * g * g * (0.35f + 0.65f * v));
+                    blend(x, yy, UnityEngine::Color(0.78f, 0.18f, 0.32f, 1.0f), 0.26f * g * g * (0.35f + 0.65f * v));
                     continue;
                 }
                 float k = 1.0f - static_cast<float>(ad) / static_cast<float>(half + 1);
                 UnityEngine::Color c;
                 if (k > 0.5f) {
                     float m = (k - 0.5f) * 2.0f;
-                    c = UnityEngine::Color(1.0f, 0.45f + 0.50f * m, 0.16f + 0.55f * m, 1.0f);
+                    c = UnityEngine::Color(0.90f, 0.46f + 0.30f * m, 0.16f + 0.16f * m, 1.0f);
                 } else {
                     float m = k * 2.0f;
-                    c = UnityEngine::Color(0.88f + 0.12f * m, 0.10f + 0.35f * m, 0.42f - 0.26f * m, 1.0f);
+                    c = UnityEngine::Color(0.70f + 0.20f * m, 0.10f + 0.28f * m, 0.34f - 0.18f * m, 1.0f);
                 }
                 float bright = shimmer * (0.94f + 0.06f * beatPulse);
                 c.r = std::min(1.0f, c.r * bright);
@@ -1134,11 +1142,11 @@ void drawWaveTexture() {
     for (int y = 3; y < H - 3; ++y) {
         for (int dx = -6; dx <= 6; ++dx) {
             float g = 1.0f - static_cast<float>(std::abs(dx)) / 7.0f;
-            blend(px + dx, y, UnityEngine::Color(0.22f, 0.82f, 1.0f, 1.0f), 0.42f * g * g * (0.65f + 0.35f * playPulse));
+            blend(px + dx, y, UnityEngine::Color(0.16f, 0.60f, 0.84f, 1.0f), 0.36f * g * g * (0.65f + 0.35f * playPulse));
         }
-        blend(px - 1, y, UnityEngine::Color(0.72f, 1.0f, 1.0f, 1.0f), 0.55f);
-        blend(px, y, UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f), 1.0f);
-        blend(px + 1, y, UnityEngine::Color(0.72f, 1.0f, 1.0f, 1.0f), 0.55f);
+        blend(px - 1, y, UnityEngine::Color(0.24f, 0.62f, 0.82f, 1.0f), 0.60f);
+        blend(px, y, UnityEngine::Color(0.42f, 0.76f, 0.92f, 1.0f), 1.0f);
+        blend(px + 1, y, UnityEngine::Color(0.24f, 0.62f, 0.82f, 1.0f), 0.60f);
     }
     // Top marker: bright triangle pointing down at the playhead.
     const int markH = 10;
@@ -1146,7 +1154,7 @@ void drawWaveTexture() {
         int halfW = (markH - my) / 2 + 1;
         for (int dx = -halfW; dx <= halfW; ++dx) {
             bool core = std::abs(dx) <= 1;
-            blend(px + dx, 4 + my, UnityEngine::Color(core ? 1.0f : 0.55f, 1.0f, 1.0f, 1.0f), core ? 1.0f : 0.85f);
+            blend(px + dx, 4 + my, UnityEngine::Color(core ? 0.46f : 0.24f, core ? 0.76f : 0.55f, 0.92f, 1.0f), core ? 1.0f : 0.85f);
         }
     }
     // Rounded corners + neon frame.
@@ -1640,12 +1648,12 @@ void watchPracticeMenu() {
     if (now - gLastWatchTime < 0.5f) return;
     gLastWatchTime = now;
     bool inSong = sessionActive();
-    if (gScreen && (!gPracticeMenuActive || inSong)) {
+    if (gPanelVisible && (!gPracticeMenuActive || inSong)) {
         PaperLogger.info("Practice watcher: closing the lyrics panel (menu active={}, song={})", gPracticeMenuActive, inSong);
         hidePracticeMenuLyrics();
         return;
     }
-    if (gScreen) return;
+    if (gPanelVisible) return;
     if (!gPracticeOpener || !gPracticeMenuActive || inSong) return;
     if (!gLastController) return;
     auto* controller = gLastController.ptr();
@@ -1866,13 +1874,14 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
                             const std::vector<LyricLine>& lines, bool hasLyrics,
                             const std::string& songFolder,
                             GlobalNamespace::PracticeViewController* controller) {
+    std::vector<LyricLine> linesCopy(lines);
     hidePracticeMenuLyrics();
 
     gSongName = songName;
     gSongAuthor = songAuthor;
     gSongFolder = songFolder;
-    gLines = lines;
-    gHasLyrics = hasLyrics && !lines.empty();
+    gLines = std::move(linesCopy);
+    gHasLyrics = hasLyrics && !gLines.empty();
     gController = controller;
     gLastController = controller;
     gStatus.clear();
@@ -1939,21 +1948,70 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
 
     const UnityEngine::Vector2 screenSize(kScreenWidth, kScreenHeight);
 
-    // The panel is moved by our own grab handler on the background, so no
-    // BSML handle object is needed.
-    auto* screen = BSML::Lite::CreateFloatingScreen(screenSize, position, rotation.get_eulerAngles(), 0.0f, true, false,
-                                                    BSML::Side::Full);
-    if (!screen) {
-        PaperLogger.warn("Could not create the practice lyrics panel");
-        return;
+    // Keep one panel object for the whole session: rebuild it in place instead of
+    // making a new screen each time, so two panels can never show at once. Only
+    // make a new one if the game destroyed the old screen (for example after a scene load).
+    BSML::FloatingScreen* screen = nullptr;
+    UnityEngine::GameObject* screenGo = nullptr;
+    if (gScreen) {
+        screen = gScreen.ptr();
+        if (screen) screenGo = screen->get_gameObject();
     }
-    gScreen = screen;
+    bool newScreen = false;
+    if (!screenGo) {
+        // The panel is moved by our own grab handler on the background, so no
+        // BSML handle object is needed.
+        screen = BSML::Lite::CreateFloatingScreen(screenSize, position, rotation.get_eulerAngles(), 0.0f, true, false,
+                                                  BSML::Side::Full);
+        if (!screen) {
+            PaperLogger.warn("Could not create the practice lyrics panel");
+            return;
+        }
+        screenGo = screen->get_gameObject();
+        if (!screenGo) return;
+        screenGo->set_name(StringW("LyricPracticePanel"));
+        gScreen = screen;
+        newScreen = true;
+    }
+    auto screenTransform = screen->get_transform();
+
+    // Remove the UI children of the previous build, but keep the BSML background ("bg").
+    auto bgTransform = screenTransform->Find(StringW("bg"));
+    UnityEngine::GameObject* bgGo = bgTransform ? bgTransform->get_gameObject() : nullptr;
+    {
+        std::vector<UnityW<UnityEngine::Transform>> stale;
+        int childCount = screenTransform->get_childCount();
+        for (int i = 0; i < childCount; ++i) {
+            auto child = screenTransform->GetChild(i);
+            if (!child) continue;
+            auto childGo = child->get_gameObject();
+            if (childGo && bgGo && childGo.unsafePtr() == bgGo) continue;
+            stale.push_back(child);
+        }
+        for (auto& child : stale) {
+            if (!child) continue;
+            auto childGo = child->get_gameObject();
+            if (childGo) {
+                childGo->SetActive(false);
+                UnityEngine::Object::Destroy(childGo);
+            }
+        }
+    }
+
+    screenTransform->set_position(position);
+    screenTransform->set_rotation(rotation);
+    auto* screenRect = screenTransform->GetComponent<UnityEngine::RectTransform*>();
+    if (screenRect) screenRect->set_sizeDelta(screenSize);
     applyPanelScale();
-    screen->get_gameObject()->AddComponent<LyricPractice::DownloadPoller*>();
+    screenGo->SetActive(true);
+    if (!screenGo->GetComponent<LyricPractice::DownloadPoller*>()) {
+        screenGo->AddComponent<LyricPractice::DownloadPoller*>();
+    }
+    gPanelVisible = true;
+    if (newScreen) PaperLogger.info("Practice panel created");
 
     // Neon night gradient on the panel background. The background also takes
     // the grab press, so the player can hold trigger and move the panel.
-    auto bgTransform = screen->get_transform()->Find(StringW("bg"));
     if (bgTransform) {
         auto* bgImage = bgTransform->GetComponent<HMUI::ImageView*>();
         if (bgImage) {
@@ -1962,7 +2020,9 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
             bgImage->set_color0(dim(UnityEngine::Color(0.035f, 0.075f, 0.23f, 0.97f)));
             bgImage->set_color1(dim(UnityEngine::Color(0.15f, 0.035f, 0.32f, 0.97f)));
             bgImage->set_raycastTarget(true);
-            bgTransform->get_gameObject()->AddComponent<LyricPractice::PanelGrabber*>();
+            if (bgGo && !bgGo->GetComponent<LyricPractice::PanelGrabber*>()) {
+                bgGo->AddComponent<LyricPractice::PanelGrabber*>();
+            }
         }
     }
 
@@ -2171,7 +2231,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
             if (raw) {
                 raw->set_texture(gMapTexture.ptr());
                 raw->set_raycastTarget(true);
-                raw->set_color(textureTint());
+                raw->set_color(waveTint());
             }
             barGo->AddComponent<LyricPractice::PreviewBarGrabber*>();
             barGo->SetActive(true);
@@ -2282,7 +2342,6 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     // Draw the preview waveform around the current start time.
     gMapCenter = -1000.0f;
     resetWaveform();
-    gPlayButtonLabel = nullptr;
     updatePreviewHint();
     float startNow = 0.0f;
     if (controller && controller->____practiceSettings) startNow = controller->____practiceSettings->get_startSongTime();
@@ -2332,9 +2391,8 @@ void hidePracticeMenuLyrics() {
     }
     if (gScreen) {
         gScreen->get_gameObject()->SetActive(false);
-        UnityEngine::Object::Destroy(gScreen->get_gameObject());
     }
-    gScreen = nullptr;
+    gPanelVisible = false;
     gHeaderText = nullptr;
     gStatusText = nullptr;
     gRows.clear();
