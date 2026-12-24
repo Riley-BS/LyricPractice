@@ -1463,8 +1463,75 @@ void togglePreviewPlayback() {
     setStatus("Playing preview from " + formatTime(start) + ".");
 }
 
+// Some songs open the base practice menu before its song audio is ready. The
+// game then leaves the start-time slider without bounds, so the base menu shows
+// "-- s" and its slider cannot move. Once the preview waveform knows the song
+// length, give that length to the base practice menu.
+void repairBasePracticeTiming() {
+    auto* controller = alive(gController);
+    if (!controller || !gPracticeMenuActive) return;
+    auto sliderRef = controller->____songStartSlider;
+    auto* slider = sliderRef ? sliderRef.ptr() : nullptr;
+    if (!slider) return;
+    if (controller->____maxStartSongTime > 0.5f && slider->____valuesValid) return;
+
+    float duration = gWaveDuration;
+    if (!(duration > 1.0f) || !std::isfinite(duration)) {
+        duration = 0.0f;
+        auto* level = controller->____beatmapLevel;
+        if (level) duration = level->___songDuration;
+    }
+    if (!(duration > 1.0f) || !std::isfinite(duration)) return;
+
+    auto* settings = controller->____practiceSettings;
+    float currentStart = settings ? settings->get_startSongTime() : 0.0f;
+    if (!(currentStart > 0.0f) || !std::isfinite(currentStart)) currentStart = 0.0f;
+
+    PaperLogger.warn("Base practice timing missing (maxStart={:.2f}, songLength={:.2f}, sliderValid={}); repairing with {:.2f}s",
+                     controller->____maxStartSongTime, controller->____songLength, slider->____valuesValid, duration);
+    try {
+        controller->SetSongLength(duration);
+        sliderRef = controller->____songStartSlider;
+        slider = sliderRef ? sliderRef.ptr() : nullptr;
+        if (!slider) return;
+        float maxStart = controller->____maxStartSongTime;
+        if (!(maxStart > 0.5f)) {
+            maxStart = duration - 1.0f;
+            if (maxStart < 0.5f) maxStart = duration * 0.5f;
+            controller->____songLength = duration;
+            controller->____maxStartSongTime = maxStart;
+        }
+        if (!slider->____valuesValid || !(slider->____upperValue > 0.5f)) {
+            slider->SetBounds(true, 0.0f, maxStart);
+        }
+    } catch (...) {
+        PaperLogger.warn("Base practice timing repair failed");
+        return;
+    }
+
+    float maxStart = controller->____maxStartSongTime;
+    if (!(maxStart > 0.0f)) return;
+    if (currentStart > maxStart) currentStart = maxStart;
+    if (currentStart < 0.0f) currentStart = 0.0f;
+    float normalized = currentStart / maxStart;
+    if (!std::isfinite(normalized)) normalized = 0.0f;
+    if (normalized < 0.0f) normalized = 0.0f;
+    if (normalized > 1.0f) normalized = 1.0f;
+    slider->set_normalizedValue(normalized);
+    float sliderValue = slider->get_value();
+    controller->HandleSongStartSliderValueDidChange(slider, sliderValue);
+    if (settings) settings->set_startSongTime(currentStart);
+    controller->____currentPlayingStartTime = currentStart;
+
+    std::string labelText = controller->____value ? std::string(controller->____value->get_text()) : std::string();
+    PaperLogger.info("Base practice timing repaired: songLength={:.2f}, maxStart={:.2f}, sliderValid={}, bounds={:.2f}..{:.2f}, value={:.3f}, label='{}'",
+                     controller->____songLength, maxStart, slider->____valuesValid, slider->____lowerValue,
+                     slider->____upperValue, sliderValue, labelText);
+}
+
 void pollPreview() {
     pollWaveform();
+    repairBasePracticeTiming();
     auto* controller = alive(gController);
     if (!controller) return;
     auto* settings = controller->____practiceSettings;
