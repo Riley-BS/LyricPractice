@@ -14,7 +14,7 @@ Targets: Beat Saber `1.40.8_7379` on Quest, and Beat Saber `1.40.8` on PC with B
   - **Play / Stop** plays the song preview from the selected time.
   - **Practice** starts Practice Mode from the selected time.
 - **Beat map preview** — the top strip of the preview bar shows the notes in the next preview window (the Preview window length setting). Notes are red and blue blocks; bombs are yellow blocks. It uses the current difficulty. Missing or bad map files are skipped safely, so the waveform still works. Use **Show beat map notes** in the settings tab to turn it on or off.
-- **Moveable panel** — grab the panel background to move or rotate it. The pose is saved. The **Closer** and **Farther** buttons in the top corners move the panel toward or away from you, like a scroll wheel (0.15 m per tap, 0.6 m to 4.0 m).
+- **Moveable panel** — grab the panel background to move or rotate it. The pose is saved. The **Closer** and **Farther** buttons in the bottom button row move the panel toward or away from you, like a scroll wheel (0.15 m per tap, 0.6 m to 8.0 m).
 - **Settings in the Gameplay Setup menu (Quest)** — the **LyricPractice** tab is in the Gameplay Setup menu (the Modifiers / Total Multiplier menu, like ReeSabers). It has many options that save automatically: panel on/off, size, brightness, background opacity, frame, glow lines, title, song name, status line, auto placement side/height/distance, lyric font size, line spacing, time stamps, centered lyrics, bold lyrics, auto-download, custom colors for lyrics, selected line, time stamps, song name, accent A/B and background top/bottom, preview bar on/off, waveform theme (Fire, Ocean, Matrix, Candy, Mono), waveform height, waveform animation, preview window length, beat map notes on/off, lyric timing offset, lead-in before a tapped line, follow preview playhead in the list, reset panel position and reset all settings to defaults.
 - **Base Practice menu timing repair (Quest)** — on some songs the base Practice menu opens before the song audio is ready and shows `-- s`. The mod passes the song length from the preview waveform to the base menu, so its start time and slider work again.
 - **Bloom and graphics mods** — the panel colors stay below the bloom threshold, so bloom post-processing (including bloom from graphics mods such as AnyTweaks, GraphicsTweaks and BloomMod) does not make the panel too bright or blurry. Use **Panel dimmer / Panel brighter** in the settings tab if your bloom setting is very strong. The default brightness is 0.75 (40% to 100% range).
@@ -29,7 +29,7 @@ The waveform is decoded from the song file (`song.egg` / `.ogg`) in the custom l
 ## Install (PC)
 
 1. Install BSIPA and BSML 1.14.0+bs.1.40.9 for Beat Saber 1.40.8.
-2. Unpack `LyricPractice-0.1.9-bs1.40.8.zip` into the Beat Saber folder. It adds:
+2. Unpack `LyricPractice-0.1.10-bs1.40.8.zip` into the Beat Saber folder. It adds:
    - `Plugins/LyricPractice.dll`
    - `Libs/NVorbis.dll`
 3. Start Beat Saber. The panel opens beside the Practice menu.
@@ -76,7 +76,7 @@ Requirements: .NET SDK (6 or newer), a BSIPA-patched Beat Saber 1.40.8 install w
 dotnet build pc/LyricPractice.csproj -c Release -p:BeatSaberDir="C:/Program Files (x86)/Steam/steamapps/common/Beat Saber"
 ```
 
-This makes `pc/bin/Release/LyricPractice.dll` and the zip `pc/bin/Release/zip/LyricPractice-0.1.9-bs1.40.8.zip`. Add `-p:CopyToPlugins=true` to also copy the DLL into the game's `Plugins` folder. The build needs NuGet packages `Microsoft.NETFramework.ReferenceAssemblies`, `BepInEx.AssemblyPublicizer.MSBuild` and `NVorbis`.
+This makes `pc/bin/Release/LyricPractice.dll` and the zip `pc/bin/Release/zip/LyricPractice-0.1.10-bs1.40.8.zip`. Add `-p:CopyToPlugins=true` to also copy the DLL into the game's `Plugins` folder. The build needs NuGet packages `Microsoft.NETFramework.ReferenceAssemblies`, `BepInEx.AssemblyPublicizer.MSBuild` and `NVorbis`.
 
 ## Project layout
 

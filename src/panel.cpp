@@ -619,7 +619,7 @@ void adjustPanelDistance(float delta) {
         offset = UnityEngine::Vector3::op_Multiply(cameraTransform->get_forward(), 1.25f);
         distance = 1.25f;
     }
-    float newDistance = clampFloat(distance + delta, 0.6f, 4.0f, 1.25f);
+    float newDistance = clampFloat(distance + delta, 0.6f, 8.0f, 1.25f);
     char message[64];
     if (std::fabs(newDistance - distance) < 0.001f) {
         std::snprintf(message, sizeof(message), "Panel distance: %.2f m (limit).", distance);
@@ -3060,10 +3060,10 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     // Play button: plays or stops the song preview from the current start time.
     auto* playButton = BSML::Lite::CreateUIButton(
         BSML::Lite::TransformWrapper(screen->get_transform()), StringW("Play"),
-        UnityEngine::Vector2(-33.0f, -35.3f), UnityEngine::Vector2(22.0f, 7.4f), []() { togglePreviewPlayback(); });
+        UnityEngine::Vector2(-38.1f, -35.3f), UnityEngine::Vector2(12.5f, 7.4f), []() { togglePreviewPlayback(); });
     if (playButton) {
-        centerButtonRect(playButton, UnityEngine::Vector2(-33.0f, -35.3f), UnityEngine::Vector2(22.0f, 7.4f));
-        BSML::Lite::SetButtonTextSize(playButton, 3.6f);
+        centerButtonRect(playButton, UnityEngine::Vector2(-38.1f, -35.3f), UnityEngine::Vector2(12.5f, 7.4f));
+        BSML::Lite::SetButtonTextSize(playButton, 3.2f);
         auto colors = playButton->get_colors();
         colors.m_NormalColor = dim(UnityEngine::Color(0.42f, 0.22f, 0.80f, 1.0f));
         colors.m_HighlightedColor = dim(UnityEngine::Color(0.68f, 0.48f, 1.0f, 1.0f));
@@ -3087,10 +3087,10 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     // Practice button: starts Practice Mode from the current start time.
     auto* practiceButton = BSML::Lite::CreateUIButton(
         BSML::Lite::TransformWrapper(screen->get_transform()), StringW("Practice"),
-        UnityEngine::Vector2(-8.0f, -35.3f), UnityEngine::Vector2(24.0f, 7.4f), []() { startPracticeFromPanel(); });
+        UnityEngine::Vector2(-23.05f, -35.3f), UnityEngine::Vector2(16.0f, 7.4f), []() { startPracticeFromPanel(); });
     if (practiceButton) {
-        centerButtonRect(practiceButton, UnityEngine::Vector2(-8.0f, -35.3f), UnityEngine::Vector2(24.0f, 7.4f));
-        BSML::Lite::SetButtonTextSize(practiceButton, 3.4f);
+        centerButtonRect(practiceButton, UnityEngine::Vector2(-23.05f, -35.3f), UnityEngine::Vector2(16.0f, 7.4f));
+        BSML::Lite::SetButtonTextSize(practiceButton, 3.0f);
         auto colors = practiceButton->get_colors();
         colors.m_NormalColor = dim(UnityEngine::Color(0.05f, 0.55f, 0.25f, 1.0f));
         colors.m_HighlightedColor = dim(UnityEngine::Color(0.20f, 0.90f, 0.45f, 1.0f));
@@ -3110,10 +3110,36 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
         PaperLogger.warn("Practice button was not created");
     }
 
-    // Closer / Farther buttons in the top corners: move the panel like a scroll wheel.
+    // Download button at the bottom, next to Practice.
+    auto* downloadButton = BSML::Lite::CreateUIButton(
+        BSML::Lite::TransformWrapper(screen->get_transform()), StringW("Download lyrics"),
+        UnityEngine::Vector2(-1.25f, -35.3f), UnityEngine::Vector2(26.0f, 7.4f), []() { startDownload(); });
+    if (downloadButton) {
+        centerButtonRect(downloadButton, UnityEngine::Vector2(-1.25f, -35.3f), UnityEngine::Vector2(26.0f, 7.4f));
+        BSML::Lite::SetButtonTextSize(downloadButton, 2.7f);
+        auto colors = downloadButton->get_colors();
+        colors.m_NormalColor = dim(UnityEngine::Color(0.02f, 0.52f, 0.72f, 1.0f));
+        colors.m_HighlightedColor = dim(UnityEngine::Color(0.15f, 0.85f, 1.0f, 1.0f));
+        colors.m_PressedColor = dim(UnityEngine::Color(0.0f, 0.32f, 0.50f, 1.0f));
+        colors.m_SelectedColor = colors.m_HighlightedColor;
+        colors.m_DisabledColor = UnityEngine::Color(0.35f, 0.38f, 0.42f, 0.6f);
+        colors.m_ColorMultiplier = 1.0f;
+        colors.m_FadeDuration = 0.1f;
+        downloadButton->set_colors(colors);
+        auto* buttonText = downloadButton->get_gameObject()->GetComponentInChildren<TMPro::TextMeshProUGUI*>();
+        if (buttonText) {
+            buttonText->set_color(dim(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f)));
+            buttonText->set_enableWordWrapping(false);
+            buttonText->set_alignment(TMPro::TextAlignmentOptions::Center);
+        }
+    } else {
+        PaperLogger.warn("Download button was not created");
+    }
+
+    // Closer / Farther buttons at the bottom: move the panel like a scroll wheel.
     auto addDistanceButton = [&screen](const char* label, float x, float delta) {
-        const UnityEngine::Vector2 buttonPos(x, 35.2f);
-        const UnityEngine::Vector2 buttonSize(14.0f, 6.2f);
+        const UnityEngine::Vector2 buttonPos(x, -35.3f);
+        const UnityEngine::Vector2 buttonSize(15.5f, 7.4f);
         auto* button = BSML::Lite::CreateUIButton(
             BSML::Lite::TransformWrapper(screen->get_transform()), StringW(label), buttonPos, buttonSize,
             [delta]() { adjustPanelDistance(delta); });
@@ -3136,34 +3162,8 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
             text->set_alignment(TMPro::TextAlignmentOptions::Center);
         }
     };
-    addDistanceButton("Closer", -38.0f, -0.15f);
-    addDistanceButton("Farther", 38.0f, 0.15f);
-
-    // Download button at the bottom, next to Practice.
-    auto* downloadButton = BSML::Lite::CreateUIButton(
-        BSML::Lite::TransformWrapper(screen->get_transform()), StringW("Download lyrics"),
-        UnityEngine::Vector2(25.0f, -35.3f), UnityEngine::Vector2(38.0f, 7.4f), []() { startDownload(); });
-    if (downloadButton) {
-        centerButtonRect(downloadButton, UnityEngine::Vector2(25.0f, -35.3f), UnityEngine::Vector2(38.0f, 7.4f));
-        BSML::Lite::SetButtonTextSize(downloadButton, 3.2f);
-        auto colors = downloadButton->get_colors();
-        colors.m_NormalColor = dim(UnityEngine::Color(0.02f, 0.52f, 0.72f, 1.0f));
-        colors.m_HighlightedColor = dim(UnityEngine::Color(0.15f, 0.85f, 1.0f, 1.0f));
-        colors.m_PressedColor = dim(UnityEngine::Color(0.0f, 0.32f, 0.50f, 1.0f));
-        colors.m_SelectedColor = colors.m_HighlightedColor;
-        colors.m_DisabledColor = UnityEngine::Color(0.35f, 0.38f, 0.42f, 0.6f);
-        colors.m_ColorMultiplier = 1.0f;
-        colors.m_FadeDuration = 0.1f;
-        downloadButton->set_colors(colors);
-        auto* buttonText = downloadButton->get_gameObject()->GetComponentInChildren<TMPro::TextMeshProUGUI*>();
-        if (buttonText) {
-            buttonText->set_color(dim(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f)));
-            buttonText->set_enableWordWrapping(false);
-            buttonText->set_alignment(TMPro::TextAlignmentOptions::Center);
-        }
-    } else {
-        PaperLogger.warn("Download button was not created");
-    }
+    addDistanceButton("Closer", 20.3f, -0.15f);
+    addDistanceButton("Farther", 36.6f, 0.15f);
 
     // Status line under the song name.
     if (gSettings.showStatus) {
