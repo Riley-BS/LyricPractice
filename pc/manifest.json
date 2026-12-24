@@ -4,7 +4,7 @@
   "author": "Riley-BS",
   "description": "Synced lyrics panel for the Practice menu, with LRCLIB download and a draggable waveform start-time bar.",
   "gameVersion": "1.40.8",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "dependsOn": {
     "BSIPA": "^4.3.0",
     "BeatSaberMarkupLanguage": "^1.14.0"

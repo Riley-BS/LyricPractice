@@ -997,43 +997,119 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
         wallsOut.push_back(wall);
     };
 
+    // Newer maps (version 4) keep shared data tables and note entries point at them by index.
+    struct V4NoteData {
+        int lane = 0;
+        int row = 1;
+        int color = 0;
+        int direction = 8;
+    };
+    struct V4WallData {
+        double x = 0.0;
+        double d = 0.0;
+        double w = 1.0;
+    };
+    std::vector<V4NoteData> v4ColorNotes;
+    std::vector<V4NoteData> v4BombNotes;
+    std::vector<V4WallData> v4Obstacles;
+    forEachJsonObject(data, "colorNotesData", [&](std::string_view obj) {
+        if (v4ColorNotes.size() >= 50000) return;
+        V4NoteData nd;
+        double v = 0.0;
+        if (jsonFieldNumber(obj, "x", v)) nd.lane = clampLane(v);
+        if (jsonFieldNumber(obj, "y", v)) nd.row = clampRow(v);
+        if (jsonFieldNumber(obj, "c", v)) nd.color = v >= 0.5 ? 1 : 0;
+        v = 8.0;
+        if (jsonFieldNumber(obj, "d", v)) nd.direction = clampDirection(v);
+        v4ColorNotes.push_back(nd);
+    });
+    forEachJsonObject(data, "bombNotesData", [&](std::string_view obj) {
+        if (v4BombNotes.size() >= 50000) return;
+        V4NoteData nd;
+        nd.color = 2;
+        double v = 0.0;
+        if (jsonFieldNumber(obj, "x", v)) nd.lane = clampLane(v);
+        if (jsonFieldNumber(obj, "y", v)) nd.row = clampRow(v);
+        v4BombNotes.push_back(nd);
+    });
+    forEachJsonObject(data, "obstaclesData", [&](std::string_view obj) {
+        if (v4Obstacles.size() >= 50000) return;
+        V4WallData wd;
+        double v = 0.0;
+        if (jsonFieldNumber(obj, "x", v)) wd.x = v;
+        if (jsonFieldNumber(obj, "d", v)) wd.d = v;
+        v = 1.0;
+        if (jsonFieldNumber(obj, "w", v)) wd.w = v;
+        v4Obstacles.push_back(wd);
+    });
+    const bool hasV4Data = !v4ColorNotes.empty() || !v4BombNotes.empty() || !v4Obstacles.empty();
+
     forEachJsonObject(data, "colorNotes", [&](std::string_view obj) {
         if (notesOut.size() >= kMaxMapNotes) return;
-        double b = 0.0, x = 0.0, y = 0.0, c = 0.0, d = 8.0;
+        double b = 0.0, x = 0.0, y = 0.0, c = 0.0, d = 8.0, idx = -1.0;
         if (!jsonFieldNumber(obj, "b", b)) return;
-        jsonFieldNumber(obj, "x", x);
-        jsonFieldNumber(obj, "y", y);
-        jsonFieldNumber(obj, "c", c);
-        jsonFieldNumber(obj, "d", d);
         MapNote note;
         note.time = beatToSeconds(b);
         if (!validTime(note.time)) return;
-        note.lane = clampLane(x);
-        note.row = clampRow(y);
-        note.color = c >= 0.5 ? 1 : 0;
-        note.direction = clampDirection(d);
+        if (jsonFieldNumber(obj, "x", x)) {
+            jsonFieldNumber(obj, "y", y);
+            jsonFieldNumber(obj, "c", c);
+            jsonFieldNumber(obj, "d", d);
+            note.lane = clampLane(x);
+            note.row = clampRow(y);
+            note.color = c >= 0.5 ? 1 : 0;
+            note.direction = clampDirection(d);
+        } else if (jsonFieldNumber(obj, "i", idx) && idx >= 0.0) {
+            size_t at = static_cast<size_t>(idx);
+            if (at >= v4ColorNotes.size()) return;
+            const auto& nd = v4ColorNotes[at];
+            note.lane = nd.lane;
+            note.row = nd.row;
+            note.color = nd.color;
+            note.direction = nd.direction;
+        } else {
+            return;
+        }
         notesOut.push_back(note);
     });
     forEachJsonObject(data, "bombNotes", [&](std::string_view obj) {
         if (notesOut.size() >= kMaxMapNotes) return;
-        double b = 0.0, x = 0.0, y = 0.0;
+        double b = 0.0, x = 0.0, y = 0.0, idx = -1.0;
         if (!jsonFieldNumber(obj, "b", b)) return;
-        jsonFieldNumber(obj, "x", x);
-        jsonFieldNumber(obj, "y", y);
         MapNote note;
         note.time = beatToSeconds(b);
         if (!validTime(note.time)) return;
-        note.lane = clampLane(x);
-        note.row = clampRow(y);
         note.color = 2;
+        if (jsonFieldNumber(obj, "x", x)) {
+            jsonFieldNumber(obj, "y", y);
+            note.lane = clampLane(x);
+            note.row = clampRow(y);
+        } else if (jsonFieldNumber(obj, "i", idx) && idx >= 0.0) {
+            size_t at = static_cast<size_t>(idx);
+            if (at >= v4BombNotes.size()) return;
+            const auto& nd = v4BombNotes[at];
+            note.lane = nd.lane;
+            note.row = nd.row;
+        } else {
+            return;
+        }
         notesOut.push_back(note);
     });
     forEachJsonObject(data, "obstacles", [&](std::string_view obj) {
-        double b = 0.0, d = 0.0, x = 0.0, w = 1.0;
+        double b = 0.0, d = 0.0, x = 0.0, w = 1.0, idx = -1.0;
         if (!jsonFieldNumber(obj, "b", b)) return;
-        jsonFieldNumber(obj, "d", d);
-        jsonFieldNumber(obj, "x", x);
-        jsonFieldNumber(obj, "w", w);
+        if (!jsonFieldNumber(obj, "d", d)) {
+            if (!hasV4Data || !jsonFieldNumber(obj, "i", idx) || idx < 0.0) return;
+            size_t at = static_cast<size_t>(idx);
+            if (at >= v4Obstacles.size()) return;
+            const auto& wd = v4Obstacles[at];
+            d = wd.d;
+            x = wd.x;
+            w = wd.w;
+        } else {
+            jsonFieldNumber(obj, "x", x);
+            jsonFieldNumber(obj, "w", w);
+        }
         addWall(b, d, x, w);
     });
     forEachJsonObject(data, "_notes", [&](std::string_view obj) {
@@ -1104,8 +1180,14 @@ void loadMapPreviewFor(const std::string& folder, GlobalNamespace::PracticeViewC
         gMapOffset = offset;
         gMapNjs = njs;
         gHasMap = !gMapNotes.empty();
-        PaperLogger.info("Map preview: {} notes, {} walls (difficulty={}, bpm={:.1f}, njs={:.1f}, file={})",
-                         gMapNotes.size(), gMapWalls.size(), difficulty, bpm, njs, file);
+        size_t red = 0, blue = 0, bombs = 0;
+        for (const auto& note : gMapNotes) {
+            if (note.color == 0) ++red;
+            else if (note.color == 1) ++blue;
+            else ++bombs;
+        }
+        PaperLogger.info("Map preview: {} notes ({} red, {} blue, {} bombs), {} walls (difficulty={}, bpm={:.1f}, njs={:.1f}, file={})",
+                         gMapNotes.size(), red, blue, bombs, gMapWalls.size(), difficulty, bpm, njs, file);
     } catch (...) {
         gHasMap = false;
         gMapNotes.clear();
