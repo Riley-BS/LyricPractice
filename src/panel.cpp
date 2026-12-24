@@ -237,11 +237,14 @@ std::vector<MapNote> gMapNotes;
 std::vector<MapWall> gMapWalls;
 bool gHasMap = false;
 float gMapBpm = 0.0f;
+std::string gMapPreviewKey;
 constexpr int kMapTexW = 128;
 constexpr int kMapTexH = 384;
 constexpr float kMapWindow = 24.0f;
 constexpr int kWaveTexW = 512;
-constexpr int kWaveTexH = 80;
+constexpr int kWaveTexH = 120;
+// Beat map preview strip at the top of the waveform bar (texture rows).
+constexpr int kNoteStripH = 40;
 constexpr float kPreviewBandSeconds = 10.0f;
 SafePtrUnity<UnityEngine::Texture2D> gMapTexture;
 SafePtrUnity<UnityEngine::Texture2D> gFrameTexture;
@@ -291,6 +294,7 @@ struct ModSettings {
     bool showSong = true;
     bool showStatus = true;
     bool showPreview = true;
+    bool showMapNotes = true;
     bool autoLeft = false;
     float autoHeight = 0.0f;
     float autoCloser = 1.25f;
@@ -561,6 +565,7 @@ void saveSettings() {
     out << "waveHeight=" << gSettings.waveHeight << '\n';
     out << "waveAnimate=" << flag(gSettings.waveAnimate) << '\n';
     out << "previewBand=" << gSettings.previewBand << '\n';
+    out << "showMapNotes=" << flag(gSettings.showMapNotes) << '\n';
     out << "waveTheme=" << gSettings.waveTheme << '\n';
     out << "autoDownload=" << flag(gSettings.autoDownload) << '\n';
     out << "lyricColor=" << hexColor(gSettings.lyricColor) << '\n';
@@ -697,6 +702,23 @@ std::string readWholeFile(const std::filesystem::path& path) {
     return buffer.str();
 }
 
+// Reads a file with a size cap so a bad or huge map file cannot use too much memory.
+std::string readWholeFileLimited(const std::filesystem::path& path, size_t maxBytes) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return {};
+    std::string out;
+    char buffer[8192];
+    while (in && out.size() < maxBytes) {
+        size_t want = std::min(sizeof(buffer), maxBytes - out.size());
+        in.read(buffer, static_cast<std::streamsize>(want));
+        std::streamsize got = in.gcount();
+        if (got <= 0) break;
+        out.append(buffer, static_cast<size_t>(got));
+    }
+    if (out.size() >= maxBytes) return {};
+    return out;
+}
+
 bool parseNumberAt(std::string_view s, size_t& pos, double& out) {
     while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r' || s[pos] == '\n')) ++pos;
     size_t start = pos;
@@ -828,10 +850,9 @@ bool forEachJsonObject(std::string_view text, std::string_view key, Fn&& fn) {
 }
 
 int clampLane(double value) {
-    int lane = static_cast<int>(value);
-    if (lane < 0) lane = 0;
-    if (lane > 3) lane = 3;
-    return lane;
+    if (!std::isfinite(value) || value <= 0.0) return 0;
+    if (value >= 3.0) return 3;
+    return static_cast<int>(value);
 }
 
 bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapNote>& notesOut,
@@ -843,14 +864,15 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
     if (folder.empty()) return false;
 
     std::filesystem::path dir(folder);
-    std::string info = readWholeFile(dir / "Info.dat");
-    if (info.empty()) info = readWholeFile(dir / "info.dat");
+    std::string info = readWholeFileLimited(dir / "Info.dat", 4 * 1024 * 1024);
+    if (info.empty()) info = readWholeFileLimited(dir / "info.dat", 4 * 1024 * 1024);
     if (info.empty()) return false;
 
     double bpm = 0.0, offset = 0.0;
     if (!jsonFieldNumber(info, "_beatsPerMinute", bpm)) jsonFieldNumber(info, "bpm", bpm);
     jsonFieldNumber(info, "_songTimeOffset", offset);
-    if (!(bpm > 0.0)) return false;
+    if (!std::isfinite(bpm) || !(bpm > 10.0) || !(bpm < 2000.0)) return false;
+    if (!std::isfinite(offset) || offset < -30.0 || offset > 30.0) offset = 0.0;
 
     static const char* kDifficultyNames[5] = {"Easy", "Normal", "Hard", "Expert", "ExpertPlus"};
     std::string wanted = (difficulty >= 0 && difficulty < 5) ? kDifficultyNames[difficulty] : kDifficultyNames[4];
@@ -879,7 +901,14 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
         forEachJsonObject(info, "difficultyBeatmaps", [&](std::string_view mapObj) {
             if (standardFound) return;
             std::string diff, file, characteristic;
-            if (!jsonFieldString(mapObj, "difficulty", diff) || diff != wanted) return;
+            if (!jsonFieldString(mapObj, "difficulty", diff)) {
+                double diffNum = -1.0;
+                if (!jsonFieldNumber(mapObj, "difficulty", diffNum)) return;
+                int di = static_cast<int>(diffNum);
+                if (di < 0 || di > 4) return;
+                diff = kDifficultyNames[di];
+            }
+            if (diff != wanted) return;
             if (!jsonFieldString(mapObj, "beatmapDataFilename", file) &&
                 !jsonFieldString(mapObj, "beatmapFilename", file))
                 return;
@@ -892,32 +921,63 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
         });
     }
     if (beatmapFile.empty()) return false;
+    if (beatmapFile.find("..") != std::string::npos || beatmapFile.find(':') != std::string::npos ||
+        beatmapFile.front() == '/' || beatmapFile.front() == '\\') {
+        PaperLogger.warn("Map preview: skipped unsafe beat map file name");
+        return false;
+    }
 
-    std::string data = readWholeFile(dir / beatmapFile);
+    std::string data = readWholeFileLimited(dir / beatmapFile, 16 * 1024 * 1024);
     if (data.empty()) return false;
 
+    constexpr size_t kMaxMapNotes = 12000;
+    constexpr size_t kMaxMapWalls = 2000;
     float secondsPerBeat = static_cast<float>(60.0 / bpm);
     auto beatToSeconds = [&](double beat) {
         return static_cast<float>(beat) * secondsPerBeat + static_cast<float>(offset);
     };
+    auto validTime = [](float t) { return std::isfinite(t) && t >= -5.0f && t <= 7200.0f; };
+    auto addWall = [&](double beat, double duration, double x, double w) {
+        if (wallsOut.size() >= kMaxMapWalls) return;
+        MapWall wall;
+        wall.time = beatToSeconds(beat);
+        if (!validTime(wall.time)) return;
+        float seconds = static_cast<float>(duration) * secondsPerBeat;
+        if (!std::isfinite(seconds) || seconds < 0.0f) seconds = 0.0f;
+        if (seconds > 120.0f) seconds = 120.0f;
+        wall.duration = seconds;
+        wall.x = clampLane(x);
+        double widthValue = std::isfinite(w) ? w : 1.0;
+        if (widthValue < 1.0) widthValue = 1.0;
+        if (widthValue > 4.0) widthValue = 4.0;
+        int width = static_cast<int>(widthValue);
+        if (wall.x + width > 4) width = 4 - wall.x;
+        if (width < 1) width = 1;
+        wall.width = width;
+        wallsOut.push_back(wall);
+    };
 
     forEachJsonObject(data, "colorNotes", [&](std::string_view obj) {
+        if (notesOut.size() >= kMaxMapNotes) return;
         double b = 0.0, x = 0.0, c = 0.0;
         if (!jsonFieldNumber(obj, "b", b)) return;
         jsonFieldNumber(obj, "x", x);
         jsonFieldNumber(obj, "c", c);
         MapNote note;
         note.time = beatToSeconds(b);
+        if (!validTime(note.time)) return;
         note.lane = clampLane(x);
         note.color = c >= 0.5 ? 1 : 0;
         notesOut.push_back(note);
     });
     forEachJsonObject(data, "bombNotes", [&](std::string_view obj) {
+        if (notesOut.size() >= kMaxMapNotes) return;
         double b = 0.0, x = 0.0;
         if (!jsonFieldNumber(obj, "b", b)) return;
         jsonFieldNumber(obj, "x", x);
         MapNote note;
         note.time = beatToSeconds(b);
+        if (!validTime(note.time)) return;
         note.lane = clampLane(x);
         note.color = 2;
         notesOut.push_back(note);
@@ -928,21 +988,17 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
         jsonFieldNumber(obj, "d", d);
         jsonFieldNumber(obj, "x", x);
         jsonFieldNumber(obj, "w", w);
-        MapWall wall;
-        wall.time = beatToSeconds(b);
-        wall.duration = static_cast<float>(d) * secondsPerBeat;
-        wall.x = clampLane(x);
-        wall.width = static_cast<int>(w);
-        if (wall.width < 1) wall.width = 1;
-        wallsOut.push_back(wall);
+        addWall(b, d, x, w);
     });
     forEachJsonObject(data, "_notes", [&](std::string_view obj) {
+        if (notesOut.size() >= kMaxMapNotes) return;
         double t = 0.0, line = 0.0, type = 0.0;
         if (!jsonFieldNumber(obj, "_time", t)) return;
         jsonFieldNumber(obj, "_lineIndex", line);
         jsonFieldNumber(obj, "_type", type);
         MapNote note;
         note.time = beatToSeconds(t);
+        if (!validTime(note.time)) return;
         note.lane = clampLane(line);
         note.color = type < 0.5 ? 0 : (type < 1.5 ? 1 : 2);
         notesOut.push_back(note);
@@ -953,18 +1009,51 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
         jsonFieldNumber(obj, "_duration", d);
         jsonFieldNumber(obj, "_lineIndex", line);
         jsonFieldNumber(obj, "_width", w);
-        MapWall wall;
-        wall.time = beatToSeconds(t);
-        wall.duration = static_cast<float>(d) * secondsPerBeat;
-        wall.x = clampLane(line);
-        wall.width = static_cast<int>(w);
-        if (wall.width < 1) wall.width = 1;
-        wallsOut.push_back(wall);
+        addWall(t, d, line, w);
     });
 
     fileOut = beatmapFile;
     bpmOut = static_cast<float>(bpm);
     return true;
+}
+
+// Loads beat map notes for the current song and difficulty, once per change.
+// Errors are ignored, so the waveform preview still works without a beat map.
+void loadMapPreviewFor(const std::string& folder, GlobalNamespace::PracticeViewController* controller) {
+    int difficulty = 4;
+    if (controller) {
+        int d = static_cast<int>(controller->____beatmapKey.difficulty.value__);
+        if (d >= 0 && d <= 4) difficulty = d;
+    }
+    std::string key = folder + "|" + std::to_string(difficulty);
+    if (key == gMapPreviewKey) return;
+    gMapPreviewKey = key;
+    gHasMap = false;
+    gMapNotes.clear();
+    gMapWalls.clear();
+    gMapBpm = 0.0f;
+    if (folder.empty()) return;
+    try {
+        std::vector<MapNote> notes;
+        std::vector<MapWall> walls;
+        float bpm = 0.0f;
+        std::string file;
+        if (!loadBeatmapData(folder, difficulty, notes, walls, bpm, file)) {
+            PaperLogger.info("Map preview: no beat map data (difficulty={})", difficulty);
+            return;
+        }
+        gMapNotes = std::move(notes);
+        gMapWalls = std::move(walls);
+        gMapBpm = bpm;
+        gHasMap = !gMapNotes.empty();
+        PaperLogger.info("Map preview: {} notes, {} walls (difficulty={}, file={})", gMapNotes.size(), gMapWalls.size(),
+                         difficulty, file);
+    } catch (...) {
+        gHasMap = false;
+        gMapNotes.clear();
+        gMapWalls.clear();
+        PaperLogger.warn("Map preview: beat map read failed");
+    }
 }
 
 void centerButtonRect(UnityEngine::UI::Button* button, UnityEngine::Vector2 position, UnityEngine::Vector2 size) {
@@ -1304,6 +1393,8 @@ void drawWaveTexture() {
     if (!gMapTexture) return;
     const int W = kWaveTexW;
     const int H = kWaveTexH;
+    const bool showNotes = gSettings.showMapNotes;
+    const int waveH = showNotes ? H - kNoteStripH : H;
     const float songLen = previewSongLength();
     const float anim = gWaveAnimPhase;
     const WavePalette pal = currentWavePalette();
@@ -1336,7 +1427,7 @@ void drawWaveTexture() {
         dst.b = dst.b * (1.0f - a) + c.b * a;
         dst.a = 1.0f;
     };
-    const int mid = H / 2;
+    const int mid = waveH / 2;
     // Playhead position and preview band in texture columns.
     float cur = gMapCenter < 0.0f ? 0.0f : gMapCenter;
     if (cur > songLen) cur = songLen;
@@ -1376,7 +1467,7 @@ void drawWaveTexture() {
             const int glowExt = 9;
             for (int dy = -half - glowExt; dy <= half + glowExt; ++dy) {
                 int yy = mid + dy;
-                if (yy < 3 || yy >= H - 3) continue;
+                if (yy < 3 || yy >= waveH - 2) continue;
                 int ad = std::abs(dy);
                 if (ad > half) {
                     float g = 1.0f - static_cast<float>(ad - half) / static_cast<float>(glowExt + 1);
@@ -1431,8 +1522,54 @@ void drawWaveTexture() {
         blend(x, H - 4, accentLight, edgeA);
         blend(x, H - 5, accentLight, edgeA * 0.4f);
     }
+    // Beat map note strip: shows the notes in the next preview window.
+    if (showNotes) {
+        const int stripTop = waveH;
+        for (int y = stripTop; y < H; ++y) {
+            for (int x = 2; x < W - 2; ++x) blend(x, y, UnityEngine::Color(0.020f, 0.030f, 0.080f, 1.0f), 0.92f);
+        }
+        for (int x = 2; x < W - 2; ++x) blend(x, stripTop, accentA, 0.55f);
+        if (gHasMap && !gMapNotes.empty()) {
+            const float noteBand = clampFloat(gSettings.previewBand, 4.0f, 30.0f, 10.0f);
+            const float noteEnd = cur + noteBand;
+            const int innerTop = stripTop + 3;
+            const int laneH = (H - 4 - innerTop) / 4;
+            if (laneH >= 4) {
+                for (const auto& note : gMapNotes) {
+                    if (!std::isfinite(note.time)) continue;
+                    if (note.time < cur || note.time > noteEnd) continue;
+                    float f = (note.time - cur) / noteBand;
+                    if (f < 0.0f || f > 1.0f) continue;
+                    int lane = note.lane;
+                    if (lane < 0) lane = 0;
+                    if (lane > 3) lane = 3;
+                    int cx = 4 + static_cast<int>(f * static_cast<float>(W - 9)) + 3;
+                    int cy = innerTop + lane * laneH + laneH / 2;
+                    bool bomb = note.color == 2;
+                    int hw = bomb ? 3 : 4;
+                    int hh = bomb ? 2 : 3;
+                    const UnityEngine::Color glow =
+                        bomb ? UnityEngine::Color(0.55f, 0.48f, 0.20f, 1.0f)
+                             : (note.color == 0 ? UnityEngine::Color(0.80f, 0.15f, 0.20f, 1.0f)
+                                                : UnityEngine::Color(0.18f, 0.42f, 0.85f, 1.0f));
+                    const UnityEngine::Color core =
+                        bomb ? UnityEngine::Color(0.95f, 0.85f, 0.30f, 1.0f)
+                             : (note.color == 0 ? UnityEngine::Color(1.0f, 0.22f, 0.28f, 1.0f)
+                                                : UnityEngine::Color(0.25f, 0.58f, 1.0f, 1.0f));
+                    for (int yy = cy - hh - 2; yy <= cy + hh + 2; ++yy)
+                        for (int xx = cx - hw - 2; xx <= cx + hw + 2; ++xx) blend(xx, yy, glow, 0.35f);
+                    for (int yy = cy - hh; yy <= cy + hh; ++yy)
+                        for (int xx = cx - hw; xx <= cx + hw; ++xx) blend(xx, yy, core, 0.98f);
+                }
+            }
+        }
+        for (int y = stripTop + 2; y < H - 3; ++y) {
+            blend(3, y, accentLight, 0.85f);
+            blend(4, y, accentLight, 0.85f);
+        }
+    }
     // Playhead glow line.
-    for (int y = 3; y < H - 3; ++y) {
+    for (int y = 3; y < waveH - 2; ++y) {
         for (int dx = -6; dx <= 6; ++dx) {
             float g = 1.0f - static_cast<float>(std::abs(dx)) / 7.0f;
             blend(px + dx, y, accentDark, 0.36f * g * g * (0.65f + 0.35f * playPulse));
@@ -1443,11 +1580,12 @@ void drawWaveTexture() {
     }
     // Top marker: bright triangle pointing down at the playhead.
     const int markH = 10;
+    const int markerTop = showNotes ? (waveH - markH - 1) : 4;
     for (int my = 0; my < markH; ++my) {
         int halfW = (markH - my) / 2 + 1;
         for (int dx = -halfW; dx <= halfW; ++dx) {
             bool core = std::abs(dx) <= 1;
-            blend(px + dx, 4 + my, core ? accentLight : accentA, core ? 1.0f : 0.85f);
+            blend(px + dx, markerTop + my, core ? accentLight : accentA, core ? 1.0f : 0.85f);
         }
     }
     // Rounded corners + neon frame.
@@ -2104,6 +2242,7 @@ void loadSettings() {
         else if (key == "waveHeight") { if (parseSettingFloat(value, parsed)) gSettings.waveHeight = parsed; }
         else if (key == "waveAnimate") gSettings.waveAnimate = readFlag(value);
         else if (key == "previewBand") { if (parseSettingFloat(value, parsed)) gSettings.previewBand = parsed; }
+        else if (key == "showMapNotes") gSettings.showMapNotes = readFlag(value);
         else if (key == "waveTheme") { if (parseSettingFloat(value, parsed)) gSettings.waveTheme = static_cast<int>(parsed); }
         else if (key == "autoDownload") gSettings.autoDownload = readFlag(value);
         else if (key == "lyricColor") parseHexColor(value, gSettings.lyricColor);
@@ -2357,6 +2496,11 @@ void buildGameplaySetupTab() {
         saveSettings();
         refreshPanelLive();
     });
+    addToggle("Show beat map notes", gSettings.showMapNotes, [](bool v) {
+        gSettings.showMapNotes = v;
+        saveSettings();
+        refreshPanelLive();
+    });
     addToggle("Animate waveform", gSettings.waveAnimate, [](bool v) {
         gSettings.waveAnimate = v;
         saveSettings();
@@ -2510,6 +2654,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     gStatus.clear();
 
     if (!gSettings.enabled) return;
+    loadMapPreviewFor(gSongFolder, controller);
 
     auto addScaled = [](UnityEngine::Vector3 base, UnityEngine::Vector3 dir, float amount) {
         return UnityEngine::Vector3(base.x + dir.x * amount, base.y + dir.y * amount, base.z + dir.z * amount);

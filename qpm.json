@@ -1,11 +1,11 @@
 {
   "sharedDir": "shared",
   "dependenciesDir": "extern",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "info": {
     "name": "LyricPractice",
     "id": "lyricpractice",
-    "version": "0.1.8",
+    "version": "0.1.9",
     "url": null,
     "additionalData": {
       "overrideSoName": "liblyricpractice.so",
