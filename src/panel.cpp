@@ -593,6 +593,42 @@ void applyPanelScale() {
     gScreen->get_transform()->set_localScale({s, s, s});
 }
 
+// Moves the panel closer to or farther from the player, like a scroll wheel.
+// The panel stays on the same line from the player's view and keeps its angle.
+void adjustPanelDistance(float delta) {
+    if (!std::isfinite(delta) || delta == 0.0f) return;
+    auto* screen = alive(gScreen);
+    if (!screen || !gPanelVisible) return;
+    auto screenTransform = screen->get_transform();
+    if (!screenTransform) return;
+    auto camera = UnityEngine::Camera::get_main();
+    if (!camera) return;
+    auto cameraTransform = camera->get_transform();
+    if (!cameraTransform) return;
+
+    UnityEngine::Vector3 cameraPos = cameraTransform->get_position();
+    UnityEngine::Vector3 panelPos = screenTransform->get_position();
+    UnityEngine::Vector3 offset = UnityEngine::Vector3::op_Subtraction(panelPos, cameraPos);
+    float distance = offset.get_magnitude();
+    if (!(distance > 0.05f)) {
+        offset = UnityEngine::Vector3::op_Multiply(cameraTransform->get_forward(), 1.25f);
+        distance = 1.25f;
+    }
+    float newDistance = clampFloat(distance + delta, 0.6f, 4.0f, 1.25f);
+    char message[64];
+    if (std::fabs(newDistance - distance) < 0.001f) {
+        std::snprintf(message, sizeof(message), "Panel distance: %.2f m (limit).", distance);
+        setStatus(message);
+        return;
+    }
+    UnityEngine::Vector3 nextPos = UnityEngine::Vector3::op_Addition(
+        cameraPos, UnityEngine::Vector3::op_Multiply(offset, newDistance / distance));
+    screenTransform->set_position(nextPos);
+    savePanelPose();
+    std::snprintf(message, sizeof(message), "Panel distance: %.2f m.", newDistance);
+    setStatus(message);
+}
+
 void cancelDownload() {
     if (gRequest) {
         auto* req = gRequest.ptr();
@@ -2928,6 +2964,35 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     } else {
         PaperLogger.warn("Practice button was not created");
     }
+
+    // Closer / Farther buttons in the top corners: move the panel like a scroll wheel.
+    auto addDistanceButton = [&screen](const char* label, float x, float delta) {
+        const UnityEngine::Vector2 buttonPos(x, 35.2f);
+        const UnityEngine::Vector2 buttonSize(14.0f, 6.2f);
+        auto* button = BSML::Lite::CreateUIButton(
+            BSML::Lite::TransformWrapper(screen->get_transform()), StringW(label), buttonPos, buttonSize,
+            [delta]() { adjustPanelDistance(delta); });
+        if (!button) return;
+        centerButtonRect(button, buttonPos, buttonSize);
+        BSML::Lite::SetButtonTextSize(button, 2.8f);
+        auto colors = button->get_colors();
+        colors.m_NormalColor = dim(UnityEngine::Color(0.02f, 0.52f, 0.72f, 1.0f));
+        colors.m_HighlightedColor = dim(UnityEngine::Color(0.15f, 0.85f, 1.0f, 1.0f));
+        colors.m_PressedColor = dim(UnityEngine::Color(0.0f, 0.32f, 0.50f, 1.0f));
+        colors.m_SelectedColor = colors.m_HighlightedColor;
+        colors.m_DisabledColor = UnityEngine::Color(0.35f, 0.38f, 0.42f, 0.6f);
+        colors.m_ColorMultiplier = 1.0f;
+        colors.m_FadeDuration = 0.1f;
+        button->set_colors(colors);
+        auto* text = button->get_gameObject()->GetComponentInChildren<TMPro::TextMeshProUGUI*>();
+        if (text) {
+            text->set_color(dim(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f)));
+            text->set_enableWordWrapping(false);
+            text->set_alignment(TMPro::TextAlignmentOptions::Center);
+        }
+    };
+    addDistanceButton("Closer", -38.0f, -0.15f);
+    addDistanceButton("Farther", 38.0f, 0.15f);
 
     // Download button at the bottom, next to Practice.
     auto* downloadButton = BSML::Lite::CreateUIButton(
