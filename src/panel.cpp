@@ -296,6 +296,9 @@ struct ModSettings {
     float autoCloser = 1.25f;
     float fontSize = 4.2f;
     float lineSpacing = 1.0f;
+    float lyricOffset = 0.0f;
+    float leadIn = 0.0f;
+    bool followPreview = true;
     bool timestamps = true;
     bool centerText = false;
     bool boldText = false;
@@ -394,6 +397,8 @@ struct LyricRow {
 };
 std::vector<LyricRow> gRows;
 int gSelectedRow = -1;
+SafePtrUnity<UnityEngine::Transform> gSettingsTabTransform;
+SafePtrUnity<UnityEngine::GameObject> gSettingsContainer;
 
 // Wraps player text in a TMP noparse block so '<' or '>' in lyrics and song names
 // show as normal text and do not change the text style.
@@ -488,6 +493,15 @@ void selectRow(int index) {
     }
 }
 
+// Highlights the last lyric line whose time is at or before the preview time.
+void highlightRowForTime(float time) {
+    int best = -1;
+    for (size_t i = 0; i < gRows.size(); ++i) {
+        if (gRows[i].time <= time + 0.05f) best = static_cast<int>(i);
+    }
+    if (best != gSelectedRow) selectRow(best);
+}
+
 // Replaces line breaks so one cue stays on one line of the list.
 std::string flattenText(const std::string& text) {
     std::string out;
@@ -538,6 +552,9 @@ void saveSettings() {
     out << "autoCloser=" << gSettings.autoCloser << '\n';
     out << "fontSize=" << gSettings.fontSize << '\n';
     out << "lineSpacing=" << gSettings.lineSpacing << '\n';
+    out << "lyricOffset=" << gSettings.lyricOffset << '\n';
+    out << "leadIn=" << gSettings.leadIn << '\n';
+    out << "followPreview=" << flag(gSettings.followPreview) << '\n';
     out << "timestamps=" << flag(gSettings.timestamps) << '\n';
     out << "centerText=" << flag(gSettings.centerText) << '\n';
     out << "boldText=" << flag(gSettings.boldText) << '\n';
@@ -1729,6 +1746,7 @@ void pollPreview() {
             stopPreviewPlayback(true);
         }
         setWaveTime(t, 0.04f);
+        if (gSettings.followPreview) highlightRowForTime(t);
     } else if (settings) {
         // Follow the start time of the base practice mode (its slider).
         setWaveTime(startNow, 0.04f);
@@ -2041,6 +2059,9 @@ void loadSettings() {
         else if (key == "autoCloser") { if (parseSettingFloat(value, parsed)) gSettings.autoCloser = parsed; }
         else if (key == "fontSize") { if (parseSettingFloat(value, parsed)) gSettings.fontSize = parsed; }
         else if (key == "lineSpacing") { if (parseSettingFloat(value, parsed)) gSettings.lineSpacing = parsed; }
+        else if (key == "lyricOffset") { if (parseSettingFloat(value, parsed)) gSettings.lyricOffset = parsed; }
+        else if (key == "leadIn") { if (parseSettingFloat(value, parsed)) gSettings.leadIn = parsed; }
+        else if (key == "followPreview") gSettings.followPreview = readFlag(value);
         else if (key == "timestamps") gSettings.timestamps = readFlag(value);
         else if (key == "centerText") gSettings.centerText = readFlag(value);
         else if (key == "boldText") gSettings.boldText = readFlag(value);
@@ -2063,6 +2084,8 @@ void loadSettings() {
     gSettings.autoCloser = clampFloat(gSettings.autoCloser, 0.6f, 2.4f, 1.25f);
     gSettings.fontSize = clampFloat(gSettings.fontSize, 2.4f, 6.5f, 4.2f);
     gSettings.lineSpacing = clampFloat(gSettings.lineSpacing, 0.6f, 2.0f, 1.0f);
+    gSettings.lyricOffset = clampFloat(gSettings.lyricOffset, -2.0f, 2.0f, 0.0f);
+    gSettings.leadIn = clampFloat(gSettings.leadIn, 0.0f, 5.0f, 0.0f);
     gSettings.waveHeight = clampFloat(gSettings.waveHeight, 0.5f, 1.8f, 1.0f);
     gSettings.previewBand = clampFloat(gSettings.previewBand, 4.0f, 30.0f, 10.0f);
     if (gSettings.waveTheme < 0) gSettings.waveTheme = 0;
@@ -2077,11 +2100,21 @@ void loadSettings() {
                      gSettings.waveTheme, gSettings.moved);
 }
 
-void gameplaySetupDidActivate(UnityEngine::GameObject* tab, bool firstActivation) {
-    if (!tab || !firstActivation) return;
+void buildGameplaySetupTab() {
+    auto* tabTransform = gSettingsTabTransform.ptr();
+    if (!tabTransform) return;
+    if (gSettingsContainer) {
+        auto* old = gSettingsContainer.ptr();
+        if (old) {
+            old->SetActive(false);
+            UnityEngine::Object::Destroy(old);
+        }
+        gSettingsContainer = nullptr;
+    }
 
-    auto* container = BSML::Lite::CreateScrollableSettingsContainer(BSML::Lite::TransformWrapper(tab->get_transform()));
+    auto* container = BSML::Lite::CreateScrollableSettingsContainer(BSML::Lite::TransformWrapper(tabTransform));
     if (!container) return;
+    gSettingsContainer = container;
     auto parent = BSML::Lite::TransformWrapper(container->get_transform());
 
     auto addHeading = [&parent](const char* label) {
@@ -2199,6 +2232,19 @@ void gameplaySetupDidActivate(UnityEngine::GameObject* tab, bool firstActivation
         saveSettings();
         refreshPanelLive();
     });
+    addSlider("Lyric timing offset (s)", 0.05f, gSettings.lyricOffset, -2.0f, 2.0f, [](float v) {
+        gSettings.lyricOffset = clampFloat(v, -2.0f, 2.0f, 0.0f);
+        saveSettings();
+        refreshPanelLive();
+    });
+    addSlider("Lead-in before tapped line (s)", 0.1f, gSettings.leadIn, 0.0f, 5.0f, [](float v) {
+        gSettings.leadIn = clampFloat(v, 0.0f, 5.0f, 0.0f);
+        saveSettings();
+    });
+    addToggle("Follow preview playhead in list", gSettings.followPreview, [](bool v) {
+        gSettings.followPreview = v;
+        saveSettings();
+    });
     addToggle("Show time stamps", gSettings.timestamps, [](bool v) {
         gSettings.timestamps = v;
         saveSettings();
@@ -2306,6 +2352,22 @@ void gameplaySetupDidActivate(UnityEngine::GameObject* tab, bool firstActivation
         saveSettings();
         if (gMapTexture) drawWaveTexture();
     });
+
+    addHeading("RESET");
+    BSML::Lite::CreateUIButton(parent, StringW("Reset all settings to defaults"), UnityEngine::Vector2(0.0f, 0.0f),
+                               UnityEngine::Vector2(70.0f, 8.0f), []() {
+                                   gSettings = ModSettings();
+                                   saveSettings();
+                                   applyPanelScale();
+                                   refreshPanelLive("All settings reset to defaults.");
+                                   buildGameplaySetupTab();
+                               });
+}
+
+void gameplaySetupDidActivate(UnityEngine::GameObject* tab, bool firstActivation) {
+    if (!tab || !firstActivation) return;
+    gSettingsTabTransform = tab->get_transform();
+    buildGameplaySetupTab();
 }
 
 void beginSession(const SessionInfo& info) {
@@ -2715,7 +2777,9 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
                 continue;
             }
 
-            float lineTime = line.startTime;
+            float lyricOffset = clampFloat(gSettings.lyricOffset, -2.0f, 2.0f, 0.0f);
+            float lineTime = line.startTime + lyricOffset;
+            if (lineTime < 0.0f) lineTime = 0.0f;
             std::string plain = flattenText(line.text);
             int rowIndex = static_cast<int>(gRows.size());
             std::string label = rowLabel(plain, lineTime, false);
@@ -2725,7 +2789,9 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
                 UnityEngine::Vector2(0.0f, 0.0f), UnityEngine::Vector2(82.0f, rowMinHeight),
                 [rowIndex, lineTime]() {
                     selectRow(rowIndex);
-                    seekPracticeMenuTo(lineTime);
+                    float start = lineTime - clampFloat(gSettings.leadIn, 0.0f, 5.0f, 0.0f);
+                    if (start < 0.0f) start = 0.0f;
+                    seekPracticeMenuTo(start);
                 });
             if (clickable) {
                 clickable->set_alignment(lyricAlign);
