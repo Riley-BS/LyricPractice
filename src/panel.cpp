@@ -1,6 +1,7 @@
 #include "panel.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -9,8 +10,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <sstream>
+#include <span>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -33,6 +37,7 @@
 #include "UnityEngine/UI/ColorBlock.hpp"
 #include "bsml/shared/BSML-Lite/Creation/Layout.hpp"
 #include "bsml/shared/BSML-Lite/Creation/Text.hpp"
+#include "bsml/shared/BSML-Lite/Creation/Settings.hpp"
 #include "HMUI/CurvedTextMeshPro.hpp"
 #include "TMPro/FontStyles.hpp"
 #include "TMPro/TextAlignmentOptions.hpp"
@@ -193,7 +198,6 @@ bool gPanelVisible = false;
 SafePtrUnity<HMUI::CurvedTextMeshPro> gHeaderText;
 SafePtrUnity<HMUI::CurvedTextMeshPro> gStatusText;
 SafePtr<UnityEngine::Networking::UnityWebRequest> gRequest;
-SafePtrUnity<HMUI::CurvedTextMeshPro> gSettingsInfoText;
 SafePtrUnity<GlobalNamespace::PracticeViewController> gController;
 SafePtrUnity<GlobalNamespace::PracticeViewController> gLastController;
 SafePtrUnity<UnityEngine::RectTransform> gBarRect;
@@ -267,6 +271,7 @@ float gPreviewRealStart = 0.0f;
 std::string gSongName;
 std::string gSongAuthor;
 std::string gSongFolder;
+std::string gAutoDownloadKey;
 std::vector<LyricLine> gLines;
 bool gHasLyrics = false;
 std::string gStatus;
@@ -279,6 +284,44 @@ struct ModSettings {
     float posX = 0.0f, posY = 0.0f, posZ = 0.0f;
     float rotX = 0.0f, rotY = 0.0f, rotZ = 0.0f;
     float brightness = 0.75f;
+    float bgOpacity = 0.97f;
+    bool showFrame = true;
+    bool showLines = true;
+    bool showTitle = true;
+    bool showSong = true;
+    bool showStatus = true;
+    bool showPreview = true;
+    bool autoLeft = false;
+    float autoHeight = 0.0f;
+    float autoCloser = 1.25f;
+    float fontSize = 4.2f;
+    float lineSpacing = 1.0f;
+    bool timestamps = true;
+    bool centerText = false;
+    bool boldText = false;
+    float waveHeight = 1.0f;
+    bool waveAnimate = true;
+    float previewBand = 10.0f;
+    int waveTheme = 0;
+    bool autoDownload = false;
+    UnityEngine::Color bgColor0;
+    UnityEngine::Color bgColor1;
+    UnityEngine::Color lyricColor;
+    UnityEngine::Color selectedColor;
+    UnityEngine::Color timeColor;
+    UnityEngine::Color songColor;
+    UnityEngine::Color accentA;
+    UnityEngine::Color accentB;
+
+    ModSettings()
+        : bgColor0(0.035f, 0.075f, 0.23f, 1.0f),
+          bgColor1(0.15f, 0.035f, 0.32f, 1.0f),
+          lyricColor(1.0f, 0.90f, 0.55f, 1.0f),
+          selectedColor(1.0f, 1.0f, 1.0f, 1.0f),
+          timeColor(0.40f, 0.90f, 1.0f, 1.0f),
+          songColor(0.92f, 0.95f, 1.0f, 1.0f),
+          accentA(0.25f, 0.92f, 1.0f, 1.0f),
+          accentB(1.0f, 0.18f, 1.0f, 1.0f) {}
 };
 ModSettings gSettings;
 
@@ -392,10 +435,43 @@ bool parseSettingFloat(const std::string& value, float& out) {
     return true;
 }
 
+float clampFloat(float v, float lo, float hi, float fallback) {
+    if (!std::isfinite(v)) return fallback;
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+int hexNibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+bool parseHexColor(const std::string& value, UnityEngine::Color& out) {
+    size_t start = 0;
+    if (value.size() == 7 && value[0] == '#') start = 1;
+    if (value.size() - start != 6) return false;
+    int parts[3] = {0, 0, 0};
+    for (int i = 0; i < 3; ++i) {
+        int hi = hexNibble(value[start + static_cast<size_t>(i) * 2]);
+        int lo = hexNibble(value[start + static_cast<size_t>(i) * 2 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        parts[i] = hi * 16 + lo;
+    }
+    out = UnityEngine::Color(parts[0] / 255.0f, parts[1] / 255.0f, parts[2] / 255.0f, 1.0f);
+    return true;
+}
+
 std::string rowLabel(const std::string& plain, float time, bool selected) {
-    // Keep the time indented from the list edge so it is never clipped.
-    std::string label = selected ? ">  " : "   ";
-    label += "<color=#" + hexColor(dim(kColorTime)) + ">" + formatTime(time) + "</color>   " + noParse(plain);
+    std::string label;
+    if (!gSettings.centerText) label = selected ? ">  " : "   ";
+    else if (selected) label = "> ";
+    if (gSettings.timestamps) {
+        label += "<color=#" + hexColor(dim(gSettings.timeColor)) + ">" + formatTime(time) + "</color>   ";
+    }
+    label += noParse(plain);
     return label;
 }
 
@@ -406,7 +482,7 @@ void selectRow(int index) {
         if (!row.widget) continue;
         bool selected = static_cast<int>(i) == index;
         row.widget->set_text(StringW(rowLabel(row.plain, row.time, selected)));
-        const auto& color = selected ? kColorSelected : kColorLyric;
+        const UnityEngine::Color color = selected ? gSettings.selectedColor : gSettings.lyricColor;
         row.widget->set_color(dim(color));
         row.widget->set_defaultColor(dim(color));
     }
@@ -437,16 +513,45 @@ void saveSettings() {
     std::filesystem::create_directories(kModDataDir, ec);
     std::ofstream out(kSettingsPath, std::ios::binary | std::ios::trunc);
     if (!out) return;
-    out << "enabled=" << (gSettings.enabled ? 1 : 0) << '\n';
+    auto flag = [](bool v) { return v ? 1 : 0; };
+    out << "enabled=" << flag(gSettings.enabled) << '\n';
     out << "scale=" << gSettings.scale << '\n';
     out << "brightness=" << gSettings.brightness << '\n';
-    out << "moved=" << (gSettings.moved ? 1 : 0) << '\n';
+    out << "moved=" << flag(gSettings.moved) << '\n';
     out << "posX=" << gSettings.posX << '\n';
     out << "posY=" << gSettings.posY << '\n';
     out << "posZ=" << gSettings.posZ << '\n';
     out << "rotX=" << gSettings.rotX << '\n';
     out << "rotY=" << gSettings.rotY << '\n';
     out << "rotZ=" << gSettings.rotZ << '\n';
+    out << "bgOpacity=" << gSettings.bgOpacity << '\n';
+    out << "bgColor0=" << hexColor(gSettings.bgColor0) << '\n';
+    out << "bgColor1=" << hexColor(gSettings.bgColor1) << '\n';
+    out << "showFrame=" << flag(gSettings.showFrame) << '\n';
+    out << "showLines=" << flag(gSettings.showLines) << '\n';
+    out << "showTitle=" << flag(gSettings.showTitle) << '\n';
+    out << "showSong=" << flag(gSettings.showSong) << '\n';
+    out << "showStatus=" << flag(gSettings.showStatus) << '\n';
+    out << "showPreview=" << flag(gSettings.showPreview) << '\n';
+    out << "autoLeft=" << flag(gSettings.autoLeft) << '\n';
+    out << "autoHeight=" << gSettings.autoHeight << '\n';
+    out << "autoCloser=" << gSettings.autoCloser << '\n';
+    out << "fontSize=" << gSettings.fontSize << '\n';
+    out << "lineSpacing=" << gSettings.lineSpacing << '\n';
+    out << "timestamps=" << flag(gSettings.timestamps) << '\n';
+    out << "centerText=" << flag(gSettings.centerText) << '\n';
+    out << "boldText=" << flag(gSettings.boldText) << '\n';
+    out << "waveHeight=" << gSettings.waveHeight << '\n';
+    out << "waveAnimate=" << flag(gSettings.waveAnimate) << '\n';
+    out << "previewBand=" << gSettings.previewBand << '\n';
+    out << "waveTheme=" << gSettings.waveTheme << '\n';
+    out << "autoDownload=" << flag(gSettings.autoDownload) << '\n';
+    out << "lyricColor=" << hexColor(gSettings.lyricColor) << '\n';
+    out << "selectedColor=" << hexColor(gSettings.selectedColor) << '\n';
+    out << "timeColor=" << hexColor(gSettings.timeColor) << '\n';
+    out << "songColor=" << hexColor(gSettings.songColor) << '\n';
+    out << "accentA=" << hexColor(gSettings.accentA) << '\n';
+    out << "accentB=" << hexColor(gSettings.accentB) << '\n';
 }
 
 void savePanelPose() {
@@ -522,6 +627,13 @@ void rebuildPanel(const std::vector<LyricLine>& lines, const std::string& status
     auto* controller = alive(gController);
     showPracticeMenuLyrics(songName, songAuthor, linesCopy, true, folder, controller);
     setStatus(status);
+}
+
+// Rebuilds the open lyrics panel so a settings change shows at once.
+void refreshPanelLive(const std::string& status = "") {
+    if (!gPanelVisible) return;
+    if (!alive(gController)) return;
+    rebuildPanel(gLines, status);
 }
 
 std::string readWholeFile(const std::filesystem::path& path) {
@@ -942,15 +1054,12 @@ float previewSongLength() {
 }
 
 UnityEngine::Color neonGradient(float f) {
-    // cyan -> violet -> pink across 0..1
+    // Blends the two accent colors across 0..1.
     if (f < 0.0f) f = 0.0f;
     if (f > 1.0f) f = 1.0f;
-    if (f < 0.5f) {
-        float m = f * 2.0f;
-        return UnityEngine::Color(0.25f + 0.40f * m, 0.92f - 0.42f * m, 1.0f, 1.0f);
-    }
-    float m = (f - 0.5f) * 2.0f;
-    return UnityEngine::Color(0.65f + 0.35f * m, 0.50f - 0.32f * m, 1.0f, 1.0f);
+    const auto& a = gSettings.accentA;
+    const auto& b = gSettings.accentB;
+    return UnityEngine::Color(a.r + (b.r - a.r) * f, a.g + (b.g - a.g) * f, a.b + (b.b - a.b) * f, 1.0f);
 }
 
 std::string gradientText(const std::string& text) {
@@ -1081,19 +1190,74 @@ void addGlowLine(UnityEngine::Transform* parent, UnityEngine::Texture2D* tex, fl
 void updatePreviewLabel(float time) {
     if (!gMapHeaderText) return;
     if (time < 0.0f) time = 0.0f;
-    gMapHeaderText->set_text(StringW("<color=#" + hexColor(dim(kColorTime)) + ">PREVIEW</color>  " + formatTime(time) + "  /  " +
+    gMapHeaderText->set_text(StringW("<color=#" + hexColor(dim(gSettings.timeColor)) + ">PREVIEW</color>  " + formatTime(time) + "  /  " +
                                      formatTime(previewSongLength())));
 }
 
-// Neon waveform bar for the whole song: glowing orange/red bars with a hot
-// core, dimmed outside the preview range, soft selection band, glowing cyan
-// playhead with a top marker, and a rounded neon frame. Animated over time.
+struct WavePalette {
+    UnityEngine::Color glow;
+    UnityEngine::Color innerA;
+    UnityEngine::Color innerB;
+    UnityEngine::Color outerA;
+    UnityEngine::Color outerB;
+};
+
+WavePalette currentWavePalette() {
+    WavePalette p;
+    switch (gSettings.waveTheme) {
+        case 1: // Ocean
+            p.glow = UnityEngine::Color(0.18f, 0.40f, 0.78f, 1.0f);
+            p.innerA = UnityEngine::Color(0.10f, 0.25f, 0.70f, 1.0f);
+            p.innerB = UnityEngine::Color(0.16f, 0.55f, 0.90f, 1.0f);
+            p.outerA = UnityEngine::Color(0.16f, 0.65f, 0.90f, 1.0f);
+            p.outerB = UnityEngine::Color(0.32f, 0.90f, 1.0f, 1.0f);
+            break;
+        case 2: // Matrix
+            p.glow = UnityEngine::Color(0.18f, 0.78f, 0.30f, 1.0f);
+            p.innerA = UnityEngine::Color(0.08f, 0.55f, 0.20f, 1.0f);
+            p.innerB = UnityEngine::Color(0.16f, 0.85f, 0.40f, 1.0f);
+            p.outerA = UnityEngine::Color(0.16f, 0.85f, 0.40f, 1.0f);
+            p.outerB = UnityEngine::Color(0.55f, 1.0f, 0.55f, 1.0f);
+            break;
+        case 3: // Candy
+            p.glow = UnityEngine::Color(0.75f, 0.25f, 0.75f, 1.0f);
+            p.innerA = UnityEngine::Color(0.70f, 0.15f, 0.65f, 1.0f);
+            p.innerB = UnityEngine::Color(0.95f, 0.35f, 0.80f, 1.0f);
+            p.outerA = UnityEngine::Color(0.95f, 0.35f, 0.80f, 1.0f);
+            p.outerB = UnityEngine::Color(1.0f, 0.65f, 0.92f, 1.0f);
+            break;
+        case 4: // Mono
+            p.glow = UnityEngine::Color(0.55f, 0.55f, 0.55f, 1.0f);
+            p.innerA = UnityEngine::Color(0.45f, 0.45f, 0.45f, 1.0f);
+            p.innerB = UnityEngine::Color(0.85f, 0.85f, 0.85f, 1.0f);
+            p.outerA = UnityEngine::Color(0.85f, 0.85f, 0.85f, 1.0f);
+            p.outerB = UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f);
+            break;
+        default: // Fire
+            p.glow = UnityEngine::Color(0.78f, 0.18f, 0.32f, 1.0f);
+            p.innerA = UnityEngine::Color(0.70f, 0.10f, 0.34f, 1.0f);
+            p.innerB = UnityEngine::Color(0.90f, 0.38f, 0.16f, 1.0f);
+            p.outerA = UnityEngine::Color(0.90f, 0.46f, 0.16f, 1.0f);
+            p.outerB = UnityEngine::Color(0.90f, 0.76f, 0.32f, 1.0f);
+            break;
+    }
+    return p;
+}
+
+// Neon waveform bar for the whole song: glowing theme bars with a hot core,
+// dimmed outside the preview range, soft selection band, glowing playhead with
+// a top marker, and a rounded accent frame. Animated over time.
 void drawWaveTexture() {
     if (!gMapTexture) return;
     const int W = kWaveTexW;
     const int H = kWaveTexH;
     const float songLen = previewSongLength();
     const float anim = gWaveAnimPhase;
+    const WavePalette pal = currentWavePalette();
+    const UnityEngine::Color accentA = gSettings.accentA;
+    const UnityEngine::Color accentLight(std::min(1.0f, accentA.r + 0.25f), std::min(1.0f, accentA.g + 0.25f),
+                                        std::min(1.0f, accentA.b + 0.25f), 1.0f);
+    const UnityEngine::Color accentDark(accentA.r * 0.55f, accentA.g * 0.55f, accentA.b * 0.55f, 1.0f);
     const float beatPulse = 0.5f + 0.5f * std::sin(anim * 2.4f);
     const float playPulse = 0.5f + 0.5f * std::sin(anim * (gPreviewPlaying ? 9.0f : 3.2f));
     auto colors = ArrayW<UnityEngine::Color>(static_cast<il2cpp_array_size_t>(W * H));
@@ -1124,7 +1288,7 @@ void drawWaveTexture() {
     float cur = gMapCenter < 0.0f ? 0.0f : gMapCenter;
     if (cur > songLen) cur = songLen;
     int px = static_cast<int>(cur / songLen * static_cast<float>(W - 1));
-    float bandEnd = cur + kPreviewBandSeconds;
+    float bandEnd = cur + clampFloat(gSettings.previewBand, 4.0f, 30.0f, 10.0f);
     if (bandEnd > songLen) bandEnd = songLen;
     int bx1 = static_cast<int>(bandEnd / songLen * static_cast<float>(W - 1));
     if (bx1 <= px) bx1 = px + 1;
@@ -1132,7 +1296,7 @@ void drawWaveTexture() {
     // Subtle time grid (one line each 10 seconds).
     for (float gt = 10.0f; gt < songLen; gt += 10.0f) {
         int gx = static_cast<int>(gt / songLen * static_cast<float>(W - 1));
-        for (int y = 3; y < H - 3; ++y) blend(gx, y, UnityEngine::Color(0.45f, 0.75f, 1.0f, 1.0f), 0.055f);
+        for (int y = 3; y < H - 3; ++y) blend(gx, y, accentA, 0.055f);
     }
     // Waveform bars.
     if (gWaveReady && !gWavePeaks.empty()) {
@@ -1163,17 +1327,21 @@ void drawWaveTexture() {
                 int ad = std::abs(dy);
                 if (ad > half) {
                     float g = 1.0f - static_cast<float>(ad - half) / static_cast<float>(glowExt + 1);
-                    blend(x, yy, UnityEngine::Color(0.78f, 0.18f, 0.32f, 1.0f), 0.26f * g * g * (0.35f + 0.65f * v));
+                    blend(x, yy, pal.glow, 0.26f * g * g * (0.35f + 0.65f * v));
                     continue;
                 }
                 float k = 1.0f - static_cast<float>(ad) / static_cast<float>(half + 1);
                 UnityEngine::Color c;
                 if (k > 0.5f) {
                     float m = (k - 0.5f) * 2.0f;
-                    c = UnityEngine::Color(0.90f, 0.46f + 0.30f * m, 0.16f + 0.16f * m, 1.0f);
+                    c = UnityEngine::Color(pal.outerA.r + (pal.outerB.r - pal.outerA.r) * m,
+                                           pal.outerA.g + (pal.outerB.g - pal.outerA.g) * m,
+                                           pal.outerA.b + (pal.outerB.b - pal.outerA.b) * m, 1.0f);
                 } else {
                     float m = k * 2.0f;
-                    c = UnityEngine::Color(0.70f + 0.20f * m, 0.10f + 0.28f * m, 0.34f - 0.18f * m, 1.0f);
+                    c = UnityEngine::Color(pal.innerA.r + (pal.innerB.r - pal.innerA.r) * m,
+                                           pal.innerA.g + (pal.innerB.g - pal.innerA.g) * m,
+                                           pal.innerA.b + (pal.innerB.b - pal.innerA.b) * m, 1.0f);
                 }
                 float bright = shimmer * (0.94f + 0.06f * beatPulse);
                 c.r = std::min(1.0f, c.r * bright);
@@ -1202,23 +1370,23 @@ void drawWaveTexture() {
             float fy = static_cast<float>(y) / static_cast<float>(H - 1);
             float vfade = 1.0f - std::fabs(fy - 0.5f) * 2.0f;
             float a = 0.08f + 0.11f * taper + 0.06f * vfade;
-            blend(x, y, UnityEngine::Color(0.55f, 0.90f, 1.0f, 1.0f), a);
+            blend(x, y, accentLight, a);
         }
         float edgeA = 0.45f + 0.35f * taper;
-        blend(x, 3, UnityEngine::Color(0.55f, 0.95f, 1.0f, 1.0f), edgeA);
-        blend(x, 4, UnityEngine::Color(0.55f, 0.95f, 1.0f, 1.0f), edgeA * 0.4f);
-        blend(x, H - 4, UnityEngine::Color(0.55f, 0.95f, 1.0f, 1.0f), edgeA);
-        blend(x, H - 5, UnityEngine::Color(0.55f, 0.95f, 1.0f, 1.0f), edgeA * 0.4f);
+        blend(x, 3, accentLight, edgeA);
+        blend(x, 4, accentLight, edgeA * 0.4f);
+        blend(x, H - 4, accentLight, edgeA);
+        blend(x, H - 5, accentLight, edgeA * 0.4f);
     }
     // Playhead glow line.
     for (int y = 3; y < H - 3; ++y) {
         for (int dx = -6; dx <= 6; ++dx) {
             float g = 1.0f - static_cast<float>(std::abs(dx)) / 7.0f;
-            blend(px + dx, y, UnityEngine::Color(0.16f, 0.60f, 0.84f, 1.0f), 0.36f * g * g * (0.65f + 0.35f * playPulse));
+            blend(px + dx, y, accentDark, 0.36f * g * g * (0.65f + 0.35f * playPulse));
         }
-        blend(px - 1, y, UnityEngine::Color(0.24f, 0.62f, 0.82f, 1.0f), 0.60f);
-        blend(px, y, UnityEngine::Color(0.42f, 0.76f, 0.92f, 1.0f), 1.0f);
-        blend(px + 1, y, UnityEngine::Color(0.24f, 0.62f, 0.82f, 1.0f), 0.60f);
+        blend(px - 1, y, accentA, 0.60f);
+        blend(px, y, accentLight, 1.0f);
+        blend(px + 1, y, accentA, 0.60f);
     }
     // Top marker: bright triangle pointing down at the playhead.
     const int markH = 10;
@@ -1226,7 +1394,7 @@ void drawWaveTexture() {
         int halfW = (markH - my) / 2 + 1;
         for (int dx = -halfW; dx <= halfW; ++dx) {
             bool core = std::abs(dx) <= 1;
-            blend(px + dx, 4 + my, UnityEngine::Color(core ? 0.46f : 0.24f, core ? 0.76f : 0.55f, 0.92f, 1.0f), core ? 1.0f : 0.85f);
+            blend(px + dx, 4 + my, core ? accentLight : accentA, core ? 1.0f : 0.85f);
         }
     }
     // Rounded corners + neon frame.
@@ -1530,7 +1698,7 @@ void repairBasePracticeTiming() {
 }
 
 void pollPreview() {
-    pollWaveform();
+    if (gSettings.showPreview) pollWaveform();
     repairBasePracticeTiming();
     auto* controller = alive(gController);
     if (!controller) return;
@@ -1570,7 +1738,7 @@ void pollPreview() {
     float redrawInterval = gPreviewPlaying ? 0.05f : 0.25f;
     if (gMapTexture && gWaveReady && now - gWaveRedrawLast >= redrawInterval) {
         gWaveRedrawLast = now;
-        gWaveAnimPhase = now;
+        gWaveAnimPhase = gSettings.waveAnimate ? now : 0.0f;
         drawWaveTexture();
     }
 }
@@ -1842,15 +2010,16 @@ void loadSettings() {
     std::ifstream in(kSettingsPath, std::ios::binary);
     if (!in) return;
     std::string line;
+    auto readFlag = [](const std::string& value) { return !value.empty() && value[0] != '0'; };
     while (std::getline(in, line)) {
         size_t eq = line.find('=');
         if (eq == std::string::npos) continue;
         std::string key = line.substr(0, eq);
         std::string value = line.substr(eq + 1);
         float parsed = 0.0f;
-        if (key == "enabled") gSettings.enabled = !value.empty() && value[0] != '0';
+        if (key == "enabled") gSettings.enabled = readFlag(value);
         else if (key == "scale") { if (parseSettingFloat(value, parsed)) gSettings.scale = parsed; }
-        else if (key == "moved") gSettings.moved = !value.empty() && value[0] != '0';
+        else if (key == "moved") gSettings.moved = readFlag(value);
         else if (key == "posX") { if (parseSettingFloat(value, parsed)) gSettings.posX = parsed; }
         else if (key == "posY") { if (parseSettingFloat(value, parsed)) gSettings.posY = parsed; }
         else if (key == "posZ") { if (parseSettingFloat(value, parsed)) gSettings.posZ = parsed; }
@@ -1858,108 +2027,285 @@ void loadSettings() {
         else if (key == "rotY") { if (parseSettingFloat(value, parsed)) gSettings.rotY = parsed; }
         else if (key == "rotZ") { if (parseSettingFloat(value, parsed)) gSettings.rotZ = parsed; }
         else if (key == "brightness") { if (parseSettingFloat(value, parsed)) gSettings.brightness = parsed; }
+        else if (key == "bgOpacity") { if (parseSettingFloat(value, parsed)) gSettings.bgOpacity = parsed; }
+        else if (key == "bgColor0") parseHexColor(value, gSettings.bgColor0);
+        else if (key == "bgColor1") parseHexColor(value, gSettings.bgColor1);
+        else if (key == "showFrame") gSettings.showFrame = readFlag(value);
+        else if (key == "showLines") gSettings.showLines = readFlag(value);
+        else if (key == "showTitle") gSettings.showTitle = readFlag(value);
+        else if (key == "showSong") gSettings.showSong = readFlag(value);
+        else if (key == "showStatus") gSettings.showStatus = readFlag(value);
+        else if (key == "showPreview") gSettings.showPreview = readFlag(value);
+        else if (key == "autoLeft") gSettings.autoLeft = readFlag(value);
+        else if (key == "autoHeight") { if (parseSettingFloat(value, parsed)) gSettings.autoHeight = parsed; }
+        else if (key == "autoCloser") { if (parseSettingFloat(value, parsed)) gSettings.autoCloser = parsed; }
+        else if (key == "fontSize") { if (parseSettingFloat(value, parsed)) gSettings.fontSize = parsed; }
+        else if (key == "lineSpacing") { if (parseSettingFloat(value, parsed)) gSettings.lineSpacing = parsed; }
+        else if (key == "timestamps") gSettings.timestamps = readFlag(value);
+        else if (key == "centerText") gSettings.centerText = readFlag(value);
+        else if (key == "boldText") gSettings.boldText = readFlag(value);
+        else if (key == "waveHeight") { if (parseSettingFloat(value, parsed)) gSettings.waveHeight = parsed; }
+        else if (key == "waveAnimate") gSettings.waveAnimate = readFlag(value);
+        else if (key == "previewBand") { if (parseSettingFloat(value, parsed)) gSettings.previewBand = parsed; }
+        else if (key == "waveTheme") { if (parseSettingFloat(value, parsed)) gSettings.waveTheme = static_cast<int>(parsed); }
+        else if (key == "autoDownload") gSettings.autoDownload = readFlag(value);
+        else if (key == "lyricColor") parseHexColor(value, gSettings.lyricColor);
+        else if (key == "selectedColor") parseHexColor(value, gSettings.selectedColor);
+        else if (key == "timeColor") parseHexColor(value, gSettings.timeColor);
+        else if (key == "songColor") parseHexColor(value, gSettings.songColor);
+        else if (key == "accentA") parseHexColor(value, gSettings.accentA);
+        else if (key == "accentB") parseHexColor(value, gSettings.accentB);
     }
-    if (!std::isfinite(gSettings.scale) || gSettings.scale < 0.4f) gSettings.scale = 0.4f;
-    if (gSettings.scale > 2.0f) gSettings.scale = 2.0f;
-    if (!std::isfinite(gSettings.brightness) || gSettings.brightness < 0.4f) gSettings.brightness = 0.4f;
-    if (gSettings.brightness > 1.0f) gSettings.brightness = 1.0f;
+    gSettings.scale = clampFloat(gSettings.scale, 0.4f, 2.0f, 1.0f);
+    gSettings.brightness = clampFloat(gSettings.brightness, 0.4f, 1.0f, 0.75f);
+    gSettings.bgOpacity = clampFloat(gSettings.bgOpacity, 0.0f, 1.0f, 0.97f);
+    gSettings.autoHeight = clampFloat(gSettings.autoHeight, -0.6f, 0.6f, 0.0f);
+    gSettings.autoCloser = clampFloat(gSettings.autoCloser, 0.6f, 2.4f, 1.25f);
+    gSettings.fontSize = clampFloat(gSettings.fontSize, 2.4f, 6.5f, 4.2f);
+    gSettings.lineSpacing = clampFloat(gSettings.lineSpacing, 0.6f, 2.0f, 1.0f);
+    gSettings.waveHeight = clampFloat(gSettings.waveHeight, 0.5f, 1.8f, 1.0f);
+    gSettings.previewBand = clampFloat(gSettings.previewBand, 4.0f, 30.0f, 10.0f);
+    if (gSettings.waveTheme < 0) gSettings.waveTheme = 0;
+    if (gSettings.waveTheme > 4) gSettings.waveTheme = 4;
     if (gSettings.moved && (!std::isfinite(gSettings.posX) || !std::isfinite(gSettings.posY) ||
                             !std::isfinite(gSettings.posZ) || !std::isfinite(gSettings.rotX) ||
                             !std::isfinite(gSettings.rotY) || !std::isfinite(gSettings.rotZ))) {
         gSettings.moved = false;
     }
-    PaperLogger.info("Loaded settings: enabled={}, scale={:.2f}, brightness={:.2f}, moved={}", gSettings.enabled,
-                     gSettings.scale, gSettings.brightness, gSettings.moved);
+    PaperLogger.info("Loaded settings: enabled={}, scale={:.2f}, brightness={:.2f}, font={:.1f}, spacing={:.2f}, waveTheme={}, moved={}",
+                     gSettings.enabled, gSettings.scale, gSettings.brightness, gSettings.fontSize, gSettings.lineSpacing,
+                     gSettings.waveTheme, gSettings.moved);
 }
 
-void settingsDidActivate(HMUI::ViewController* self, bool firstActivation, bool addedToHierarchy,
-                         bool screenSystemEnabling) {
-    if (!self || !firstActivation) return;
+void gameplaySetupDidActivate(UnityEngine::GameObject* tab, bool firstActivation) {
+    if (!tab || !firstActivation) return;
 
-    auto* container = BSML::Lite::CreateScrollableSettingsContainer(BSML::Lite::TransformWrapper(self->get_transform()));
+    auto* container = BSML::Lite::CreateScrollableSettingsContainer(BSML::Lite::TransformWrapper(tab->get_transform()));
     if (!container) return;
     auto parent = BSML::Lite::TransformWrapper(container->get_transform());
 
-    auto describe = []() {
-        char buffer[160];
-        std::snprintf(buffer, sizeof(buffer), "Panel: %s   Size: %.2fx   Brightness: %.2f   Position: %s",
-                      gSettings.enabled ? "On" : "Off", gSettings.scale, panelBrightness(),
-                      gSettings.moved ? "custom" : "auto");
-        return std::string(buffer);
-    };
-
-    auto* info = BSML::Lite::CreateText(parent, StringW(describe()), 4.0f, UnityEngine::Vector2(0.0f, 0.0f),
-                                        UnityEngine::Vector2(70.0f, 8.0f));
-    if (info) {
-        info->set_alignment(TMPro::TextAlignmentOptions::Center);
-        info->set_color(dim(kColorTitle));
-        gSettingsInfoText = info;
-    }
-
-    auto refreshInfo = []() {
-        if (gSettingsInfoText) {
-            char buffer[160];
-            std::snprintf(buffer, sizeof(buffer), "Panel: %s   Size: %.2fx   Brightness: %.2f   Position: %s",
-                          gSettings.enabled ? "On" : "Off", gSettings.scale, panelBrightness(),
-                          gSettings.moved ? "custom" : "auto");
-            gSettingsInfoText->set_text(StringW(std::string(buffer)));
+    auto addHeading = [&parent](const char* label) {
+        auto* text = BSML::Lite::CreateText(parent, StringW(label), TMPro::FontStyles::Bold, 4.2f,
+                                           UnityEngine::Vector2(0.0f, 0.0f), UnityEngine::Vector2(70.0f, 8.0f));
+        if (text) {
+            text->set_alignment(TMPro::TextAlignmentOptions::Center);
+            text->set_color(dim(gSettings.accentA));
+            text->set_raycastTarget(false);
         }
     };
-
-    BSML::Lite::CreateUIButton(parent, StringW("Turn lyrics panel On / Off"), UnityEngine::Vector2(0.0f, 0.0f),
-                               UnityEngine::Vector2(60.0f, 8.0f), [refreshInfo]() {
-                                   gSettings.enabled = !gSettings.enabled;
-                                   saveSettings();
-                                   if (!gSettings.enabled) {
-                                       hidePracticeMenuLyrics();
-                                   } else if (gController) {
-                                       rebuildPanel(gLines, "");
-                                   }
-                                   refreshInfo();
-                               });
-
-    BSML::Lite::CreateUIButton(parent, StringW("Panel bigger"), UnityEngine::Vector2(0.0f, 0.0f),
-                               UnityEngine::Vector2(60.0f, 8.0f), [refreshInfo]() {
-                                   gSettings.scale += 0.1f;
-                                   if (gSettings.scale > 1.8f) gSettings.scale = 1.8f;
-                                   saveSettings();
-                                   applyPanelScale();
-                                   refreshInfo();
-                               });
-
-    BSML::Lite::CreateUIButton(parent, StringW("Panel smaller"), UnityEngine::Vector2(0.0f, 0.0f),
-                               UnityEngine::Vector2(60.0f, 8.0f), [refreshInfo]() {
-                                   gSettings.scale -= 0.1f;
-                                   if (gSettings.scale < 0.5f) gSettings.scale = 0.5f;
-                                   saveSettings();
-                                   applyPanelScale();
-                                   refreshInfo();
-                               });
-
-    auto adjustBrightness = [refreshInfo](float delta) {
-        gSettings.brightness += delta;
-        if (gSettings.brightness > 1.0f) gSettings.brightness = 1.0f;
-        if (gSettings.brightness < 0.4f) gSettings.brightness = 0.4f;
-        saveSettings();
-        if (gController) rebuildPanel(gLines, "");
-        refreshInfo();
+    auto addToggle = [&parent](const char* label, bool value, std::function<void(bool)> onChange) {
+        BSML::Lite::CreateToggle(parent, StringW(label), value, std::move(onChange));
+    };
+    auto addSlider = [&parent](const char* label, float increment, float value, float minValue, float maxValue,
+                               std::function<void(float)> onChange) {
+        BSML::Lite::CreateSliderSetting(parent, StringW(label), increment, value, minValue, maxValue, std::move(onChange));
+    };
+    auto addColor = [&parent](const char* label, const UnityEngine::Color& color,
+                              std::function<void(UnityEngine::Color)> onChange) {
+        BSML::Lite::CreateColorPicker(parent, StringW(label), color, std::move(onChange));
     };
 
-    BSML::Lite::CreateUIButton(parent, StringW("Panel brighter"), UnityEngine::Vector2(0.0f, 0.0f),
-                               UnityEngine::Vector2(60.0f, 8.0f), [adjustBrightness]() { adjustBrightness(0.05f); });
+    addHeading("LYRICPRACTICE SETTINGS");
+    auto* info = BSML::Lite::CreateText(parent, StringW("Settings save automatically."), 3.2f,
+                                        UnityEngine::Vector2(0.0f, 0.0f), UnityEngine::Vector2(70.0f, 6.0f));
+    if (info) {
+        info->set_alignment(TMPro::TextAlignmentOptions::Center);
+        info->set_color(dim(kColorMuted));
+        info->set_raycastTarget(false);
+    }
 
-    BSML::Lite::CreateUIButton(parent, StringW("Panel dimmer"), UnityEngine::Vector2(0.0f, 0.0f),
-                               UnityEngine::Vector2(60.0f, 8.0f), [adjustBrightness]() { adjustBrightness(-0.05f); });
-
+    addHeading("PANEL");
+    addToggle("Show lyrics panel", gSettings.enabled, [](bool v) {
+        gSettings.enabled = v;
+        saveSettings();
+        if (!v) {
+            hidePracticeMenuLyrics();
+        } else {
+            refreshPanelLive();
+        }
+    });
+    addSlider("Panel size", 0.05f, gSettings.scale, 0.4f, 2.0f, [](float v) {
+        gSettings.scale = clampFloat(v, 0.4f, 2.0f, 1.0f);
+        saveSettings();
+        applyPanelScale();
+    });
+    addSlider("Brightness", 0.05f, gSettings.brightness, 0.4f, 1.0f, [](float v) {
+        gSettings.brightness = clampFloat(v, 0.4f, 1.0f, 0.75f);
+        saveSettings();
+        refreshPanelLive();
+    });
+    addSlider("Background opacity", 0.05f, gSettings.bgOpacity, 0.0f, 1.0f, [](float v) {
+        gSettings.bgOpacity = clampFloat(v, 0.0f, 1.0f, 0.97f);
+        saveSettings();
+        refreshPanelLive();
+    });
+    addToggle("Show neon frame", gSettings.showFrame, [](bool v) {
+        gSettings.showFrame = v;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addToggle("Show glow lines", gSettings.showLines, [](bool v) {
+        gSettings.showLines = v;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addToggle("Show title", gSettings.showTitle, [](bool v) {
+        gSettings.showTitle = v;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addToggle("Show song name", gSettings.showSong, [](bool v) {
+        gSettings.showSong = v;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addToggle("Show status line", gSettings.showStatus, [](bool v) {
+        gSettings.showStatus = v;
+        saveSettings();
+        refreshPanelLive();
+    });
     BSML::Lite::CreateUIButton(parent, StringW("Reset panel position"), UnityEngine::Vector2(0.0f, 0.0f),
-                               UnityEngine::Vector2(60.0f, 8.0f), [refreshInfo]() {
+                               UnityEngine::Vector2(60.0f, 8.0f), []() {
                                    gSettings.moved = false;
                                    saveSettings();
-                                   if (gController) {
-                                       rebuildPanel(gLines, "Panel position reset.");
-                                   }
-                                   refreshInfo();
+                                   refreshPanelLive("Panel position reset.");
                                });
+
+    addHeading("PLACEMENT (AUTO)");
+    addToggle("Place panel on left", gSettings.autoLeft, [](bool v) {
+        gSettings.autoLeft = v;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addSlider("Auto height offset (m)", 0.05f, gSettings.autoHeight, -0.6f, 0.6f, [](float v) {
+        gSettings.autoHeight = clampFloat(v, -0.6f, 0.6f, 0.0f);
+        saveSettings();
+        refreshPanelLive();
+    });
+    addSlider("Auto distance to player (m)", 0.05f, gSettings.autoCloser, 0.6f, 2.4f, [](float v) {
+        gSettings.autoCloser = clampFloat(v, 0.6f, 2.4f, 1.25f);
+        saveSettings();
+        refreshPanelLive();
+    });
+
+    addHeading("LYRICS TEXT");
+    addSlider("Lyrics font size", 0.1f, gSettings.fontSize, 2.4f, 6.5f, [](float v) {
+        gSettings.fontSize = clampFloat(v, 2.4f, 6.5f, 4.2f);
+        saveSettings();
+        refreshPanelLive();
+    });
+    addSlider("Line spacing", 0.05f, gSettings.lineSpacing, 0.6f, 2.0f, [](float v) {
+        gSettings.lineSpacing = clampFloat(v, 0.6f, 2.0f, 1.0f);
+        saveSettings();
+        refreshPanelLive();
+    });
+    addToggle("Show time stamps", gSettings.timestamps, [](bool v) {
+        gSettings.timestamps = v;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addToggle("Center lyrics", gSettings.centerText, [](bool v) {
+        gSettings.centerText = v;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addToggle("Bold lyrics", gSettings.boldText, [](bool v) {
+        gSettings.boldText = v;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addToggle("Auto-download missing lyrics", gSettings.autoDownload, [](bool v) {
+        gSettings.autoDownload = v;
+        saveSettings();
+    });
+
+    addHeading("COLORS");
+    addColor("Lyrics color", gSettings.lyricColor, [](UnityEngine::Color c) {
+        c.a = 1.0f;
+        gSettings.lyricColor = c;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addColor("Selected line color", gSettings.selectedColor, [](UnityEngine::Color c) {
+        c.a = 1.0f;
+        gSettings.selectedColor = c;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addColor("Time stamp color", gSettings.timeColor, [](UnityEngine::Color c) {
+        c.a = 1.0f;
+        gSettings.timeColor = c;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addColor("Song name color", gSettings.songColor, [](UnityEngine::Color c) {
+        c.a = 1.0f;
+        gSettings.songColor = c;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addColor("Accent color A", gSettings.accentA, [](UnityEngine::Color c) {
+        c.a = 1.0f;
+        gSettings.accentA = c;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addColor("Accent color B", gSettings.accentB, [](UnityEngine::Color c) {
+        c.a = 1.0f;
+        gSettings.accentB = c;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addColor("Background color top", gSettings.bgColor0, [](UnityEngine::Color c) {
+        c.a = 1.0f;
+        gSettings.bgColor0 = c;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addColor("Background color bottom", gSettings.bgColor1, [](UnityEngine::Color c) {
+        c.a = 1.0f;
+        gSettings.bgColor1 = c;
+        saveSettings();
+        refreshPanelLive();
+    });
+
+    addHeading("PREVIEW BAR");
+    addToggle("Show preview bar", gSettings.showPreview, [](bool v) {
+        gSettings.showPreview = v;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addToggle("Animate waveform", gSettings.waveAnimate, [](bool v) {
+        gSettings.waveAnimate = v;
+        saveSettings();
+    });
+    std::array<std::string_view, 5> themeNames = {"Fire", "Ocean", "Matrix", "Candy", "Mono"};
+    int themeIndex = gSettings.waveTheme;
+    if (themeIndex < 0) themeIndex = 0;
+    if (themeIndex > 4) themeIndex = 4;
+    BSML::Lite::CreateDropdown(
+        parent, StringW("Waveform theme"), StringW(std::string(themeNames[static_cast<size_t>(themeIndex)])),
+        std::span<std::string_view>(themeNames.data(), themeNames.size()), [](StringW value) {
+            std::string name(value);
+            int idx = 0;
+            if (name == "Ocean") idx = 1;
+            else if (name == "Matrix") idx = 2;
+            else if (name == "Candy") idx = 3;
+            else if (name == "Mono") idx = 4;
+            gSettings.waveTheme = idx;
+            saveSettings();
+            if (gMapTexture) drawWaveTexture();
+        });
+    addSlider("Waveform bar height", 0.05f, gSettings.waveHeight, 0.5f, 1.8f, [](float v) {
+        gSettings.waveHeight = clampFloat(v, 0.5f, 1.8f, 1.0f);
+        saveSettings();
+        refreshPanelLive();
+    });
+    addSlider("Preview window (seconds)", 1.0f, gSettings.previewBand, 4.0f, 30.0f, [](float v) {
+        gSettings.previewBand = clampFloat(v, 4.0f, 30.0f, 10.0f);
+        saveSettings();
+        if (gMapTexture) drawWaveTexture();
+    });
 }
 
 void beginSession(const SessionInfo& info) {
@@ -2097,33 +2443,40 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
             }
             bool widthOk = worldWidth > 0.5f && worldWidth < 12.0f;
             if (!widthOk) worldWidth = 3.2f;
-            // Same height and angle as the menu, beside its right edge and a
-            // little closer to the player so the lyrics are easy to read.
+            // Same height and angle as the menu, beside its edge and closer to
+            // the player so the lyrics are easy to read.
             float side = worldWidth * 0.36f;
             if (side < 1.3f) side = 1.3f;
             if (side > 2.1f) side = 2.1f;
-            float towardPlayer = 1.25f;
-            position = addScaled(vcPos, vcRight, side);
+            float sideSign = gSettings.autoLeft ? -1.0f : 1.0f;
+            float towardPlayer = clampFloat(gSettings.autoCloser, 0.6f, 2.4f, 1.25f);
+            float heightOffset = clampFloat(gSettings.autoHeight, -0.6f, 0.6f, 0.0f);
+            position = addScaled(vcPos, vcRight, side * sideSign);
             auto vcForward = vcTransform->get_forward();
             position = addScaled(position, vcForward, -towardPlayer);
+            auto vcUp = vcTransform->get_up();
+            position = addScaled(position, vcUp, heightOffset);
             rotation = vcRot;
             placed = true;
             auto euler = vcRot.get_eulerAngles();
-            PaperLogger.info("Panel beside menu: vc=({:.2f},{:.2f},{:.2f}) width={:.2f} widthOk={} side={:.2f} closer={:.2f} panel=({:.2f},{:.2f},{:.2f}) euler=({:.0f},{:.0f},{:.0f})",
-                             vcPos.x, vcPos.y, vcPos.z, worldWidth, widthOk, side, towardPlayer, position.x,
-                             position.y, position.z, euler.x, euler.y, euler.z);
+            PaperLogger.info("Panel beside menu: vc=({:.2f},{:.2f},{:.2f}) width={:.2f} widthOk={} side={:.2f} left={} closer={:.2f} height={:.2f} panel=({:.2f},{:.2f},{:.2f}) euler=({:.0f},{:.0f},{:.0f})",
+                             vcPos.x, vcPos.y, vcPos.z, worldWidth, widthOk, side, gSettings.autoLeft, towardPlayer,
+                             heightOffset, position.x, position.y, position.z, euler.x, euler.y, euler.z);
         }
     }
     if (!placed) {
-        // Fallback: in front of the player, level (yaw only), a bit to the right.
+        // Fallback: in front of the player, level (yaw only), a bit to the side.
         auto camera = UnityEngine::Camera::get_main();
         if (camera) {
             auto camTransform = camera->get_transform();
             auto camEuler = camTransform->get_rotation().get_eulerAngles();
             rotation = UnityEngine::Quaternion::Euler(0.0f, camEuler.y, 0.0f);
             position = camTransform->get_position();
+            float sideSign = gSettings.autoLeft ? -1.0f : 1.0f;
+            float heightOffset = clampFloat(gSettings.autoHeight, -0.6f, 0.6f, 0.0f);
             position = addScaled(position, camTransform->get_forward(), 2.2f);
-            position = addScaled(position, camTransform->get_right(), 0.85f);
+            position = addScaled(position, camTransform->get_right(), 0.85f * sideSign);
+            position = addScaled(position, camTransform->get_up(), heightOffset);
         }
     }
 
@@ -2196,10 +2549,11 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     if (bgTransform) {
         auto* bgImage = bgTransform->GetComponent<HMUI::ImageView*>();
         if (bgImage) {
+            float opacity = clampFloat(gSettings.bgOpacity, 0.0f, 1.0f, 0.97f);
             bgImage->set_gradient(true);
-            bgImage->set_color(dim(UnityEngine::Color(1.0f, 1.0f, 1.0f, 0.97f)));
-            bgImage->set_color0(dim(UnityEngine::Color(0.035f, 0.075f, 0.23f, 0.97f)));
-            bgImage->set_color1(dim(UnityEngine::Color(0.15f, 0.035f, 0.32f, 0.97f)));
+            bgImage->set_color(dim(UnityEngine::Color(1.0f, 1.0f, 1.0f, opacity)));
+            bgImage->set_color0(dim(UnityEngine::Color(gSettings.bgColor0.r, gSettings.bgColor0.g, gSettings.bgColor0.b, opacity)));
+            bgImage->set_color1(dim(UnityEngine::Color(gSettings.bgColor1.r, gSettings.bgColor1.g, gSettings.bgColor1.b, opacity)));
             bgImage->set_raycastTarget(true);
             if (bgGo && !bgGo->GetComponent<LyricPractice::PanelGrabber*>()) {
                 bgGo->AddComponent<LyricPractice::PanelGrabber*>();
@@ -2208,8 +2562,16 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     }
 
     // Neon frame around the whole panel, drawn just above the background.
-    gFrameTexture = makePanelFrameTexture();
-    gLineTexture = makeGlowLineTexture();
+    if (gSettings.showFrame) {
+        gFrameTexture = makePanelFrameTexture();
+    } else {
+        gFrameTexture = nullptr;
+    }
+    if (gSettings.showLines) {
+        gLineTexture = makeGlowLineTexture();
+    } else {
+        gLineTexture = nullptr;
+    }
     if (gFrameTexture) {
         auto components = ArrayW<System::Type*>(static_cast<il2cpp_array_size_t>(2));
         components[0] = csTypeOf(UnityEngine::RectTransform*);
@@ -2241,28 +2603,32 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     }
 
     // Top row: gradient title, then the song name.
-    std::string titleText = gradientText("LYRICPRACTICE");
-    auto* headerText = BSML::Lite::CreateText(
-        BSML::Lite::TransformWrapper(screen->get_transform()), StringW(titleText), TMPro::FontStyles::Bold, 5.4f,
-        UnityEngine::Vector2(0.0f, 35.4f), UnityEngine::Vector2(92.0f, 6.2f));
-    if (headerText) {
-        headerText->set_alignment(TMPro::TextAlignmentOptions::Center);
-        headerText->set_enableWordWrapping(false);
-        headerText->set_color(dim(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f)));
-        headerText->set_raycastTarget(false);
-        gHeaderText = headerText;
+    if (gSettings.showTitle) {
+        std::string titleText = gradientText("LYRICPRACTICE");
+        auto* headerText = BSML::Lite::CreateText(
+            BSML::Lite::TransformWrapper(screen->get_transform()), StringW(titleText), TMPro::FontStyles::Bold, 5.4f,
+            UnityEngine::Vector2(0.0f, 35.4f), UnityEngine::Vector2(92.0f, 6.2f));
+        if (headerText) {
+            headerText->set_alignment(TMPro::TextAlignmentOptions::Center);
+            headerText->set_enableWordWrapping(false);
+            headerText->set_color(dim(UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f)));
+            headerText->set_raycastTarget(false);
+            gHeaderText = headerText;
+        }
     }
 
-    std::string songLine = songName.empty() ? "Tap a line for start time" : flattenText(songName);
-    if (songLine.size() > 24) songLine = truncateUtf8(songLine, 21) + "...";
-    auto* songText = BSML::Lite::CreateText(
-        BSML::Lite::TransformWrapper(screen->get_transform()), StringW(noParse(songLine)), TMPro::FontStyles::Normal, 3.7f,
-        UnityEngine::Vector2(0.0f, 28.8f), UnityEngine::Vector2(88.0f, 4.8f));
-    if (songText) {
-        songText->set_alignment(TMPro::TextAlignmentOptions::Left);
-        songText->set_enableWordWrapping(false);
-        songText->set_color(dim(kColorSong));
-        songText->set_raycastTarget(false);
+    if (gSettings.showSong) {
+        std::string songLine = songName.empty() ? "Tap a line for start time" : flattenText(songName);
+        if (songLine.size() > 24) songLine = truncateUtf8(songLine, 21) + "...";
+        auto* songText = BSML::Lite::CreateText(
+            BSML::Lite::TransformWrapper(screen->get_transform()), StringW(noParse(songLine)), TMPro::FontStyles::Normal, 3.7f,
+            UnityEngine::Vector2(0.0f, 28.8f), UnityEngine::Vector2(88.0f, 4.8f));
+        if (songText) {
+            songText->set_alignment(TMPro::TextAlignmentOptions::Left);
+            songText->set_enableWordWrapping(false);
+            songText->set_color(dim(gSettings.songColor));
+            songText->set_raycastTarget(false);
+        }
     }
 
     // Thin neon lines: one under the title, one above the button row.
@@ -2307,6 +2673,14 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
 
     gRows.clear();
     gSelectedRow = -1;
+    const float lyricFontSize = clampFloat(gSettings.fontSize, 2.4f, 6.5f, 4.2f);
+    const float lineSpacing = clampFloat(gSettings.lineSpacing, 0.6f, 2.0f, 1.0f);
+    const float rowMinHeight = lyricFontSize * 2.0f * lineSpacing;
+    const float rowPad = 1.8f * lineSpacing;
+    auto lyricStyle = TMPro::FontStyles::Normal;
+    if (gSettings.boldText) lyricStyle = TMPro::FontStyles::Bold;
+    auto lyricAlign = TMPro::TextAlignmentOptions::Left;
+    if (gSettings.centerText) lyricAlign = TMPro::TextAlignmentOptions::Center;
     if (!gHasLyrics) {
         auto* hint = BSML::Lite::CreateText(
             BSML::Lite::TransformWrapper(content->get_transform()),
@@ -2322,17 +2696,18 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
         for (const auto& line : gLines) {
             if (line.startTime < 0.0f) {
                 // Plain lyrics: show the text, no jump possible.
+                std::string plainLabel = noParse(flattenText(line.text));
+                if (!gSettings.centerText) plainLabel = "   " + plainLabel;
                 auto* text = BSML::Lite::CreateText(
-                    BSML::Lite::TransformWrapper(content->get_transform()),
-                    StringW("   " + noParse(flattenText(line.text))), 4.2f,
-                    UnityEngine::Vector2(0.0f, 0.0f), UnityEngine::Vector2(82.0f, 8.5f));
+                    BSML::Lite::TransformWrapper(content->get_transform()), StringW(plainLabel), lyricStyle,
+                    lyricFontSize, UnityEngine::Vector2(0.0f, 0.0f), UnityEngine::Vector2(82.0f, rowMinHeight));
                 if (text) {
-                    text->set_alignment(TMPro::TextAlignmentOptions::Left);
+                    text->set_alignment(lyricAlign);
                     text->set_color(dim(kColorMuted));
                     text->set_enableWordWrapping(true);
                     // Grow the row for wrapped lines so text never overlaps the next row.
-                    float rowHeight = text->GetPreferredValues(78.0f, 1000.0f).y + 1.8f;
-                    if (!(rowHeight > 8.5f)) rowHeight = 8.5f;
+                    float rowHeight = text->GetPreferredValues(78.0f, 1000.0f).y + rowPad;
+                    if (!(rowHeight > rowMinHeight)) rowHeight = rowMinHeight;
                     if (rowHeight > 60.0f) rowHeight = 60.0f;
                     auto* rowRect = text->get_transform()->GetComponent<UnityEngine::RectTransform*>();
                     if (rowRect) rowRect->set_sizeDelta(UnityEngine::Vector2(82.0f, rowHeight));
@@ -2346,21 +2721,21 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
             std::string label = rowLabel(plain, lineTime, false);
             auto* clickable = BSML::Lite::CreateClickableText(
                 BSML::Lite::TransformWrapper(content->get_transform()), StringW(label),
-                TMPro::FontStyles::Normal, 4.2f,
-                UnityEngine::Vector2(0.0f, 0.0f), UnityEngine::Vector2(82.0f, 8.5f),
+                lyricStyle, lyricFontSize,
+                UnityEngine::Vector2(0.0f, 0.0f), UnityEngine::Vector2(82.0f, rowMinHeight),
                 [rowIndex, lineTime]() {
                     selectRow(rowIndex);
                     seekPracticeMenuTo(lineTime);
                 });
             if (clickable) {
-                clickable->set_alignment(TMPro::TextAlignmentOptions::Left);
+                clickable->set_alignment(lyricAlign);
                 clickable->set_enableWordWrapping(true);
-                clickable->set_color(dim(kColorLyric));
-                clickable->set_defaultColor(dim(kColorLyric));
+                clickable->set_color(dim(gSettings.lyricColor));
+                clickable->set_defaultColor(dim(gSettings.lyricColor));
                 clickable->set_highlightColor(dim(kColorHighlight));
                 // Grow the row for wrapped lines so text never overlaps the next row.
-                float rowHeight = clickable->GetPreferredValues(78.0f, 1000.0f).y + 1.8f;
-                if (!(rowHeight > 8.5f)) rowHeight = 8.5f;
+                float rowHeight = clickable->GetPreferredValues(78.0f, 1000.0f).y + rowPad;
+                if (!(rowHeight > rowMinHeight)) rowHeight = rowMinHeight;
                 if (rowHeight > 60.0f) rowHeight = 60.0f;
                 auto* rowRect = clickable->get_transform()->GetComponent<UnityEngine::RectTransform*>();
                 if (rowRect) rowRect->set_sizeDelta(UnityEngine::Vector2(82.0f, rowHeight));
@@ -2373,63 +2748,66 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
         }
     }
 
-    // Preview bar label above the waveform.
-    auto* mapHeader = BSML::Lite::CreateText(
-        BSML::Lite::TransformWrapper(screen->get_transform()), StringW("PREVIEW 0:00"), TMPro::FontStyles::Bold, 3.1f,
-        UnityEngine::Vector2(0.0f, -10.4f), UnityEngine::Vector2(88.0f, 3.4f));
-    if (mapHeader) {
-        mapHeader->set_alignment(TMPro::TextAlignmentOptions::Center);
-        mapHeader->set_enableWordWrapping(false);
-        mapHeader->set_color(dim(kColorTitle));
-        mapHeader->set_raycastTarget(false);
-        gMapHeaderText = mapHeader;
-    }
-
-    // Horizontal waveform bar across the bottom: drag it to select the start time.
-    auto* mapTex = UnityEngine::Texture2D::New_ctor(kWaveTexW, kWaveTexH, UnityEngine::TextureFormat::RGBA32, false);
-    if (mapTex) {
-        mapTex->set_wrapMode(UnityEngine::TextureWrapMode::Clamp);
-        mapTex->set_filterMode(UnityEngine::FilterMode::Bilinear);
-        gMapTexture = mapTex;
-    }
-    if (gMapTexture) {
-        auto components = ArrayW<System::Type*>(static_cast<il2cpp_array_size_t>(2));
-        components[0] = csTypeOf(UnityEngine::RectTransform*);
-        components[1] = csTypeOf(UnityEngine::UI::RawImage*);
-        auto* barGo = UnityEngine::GameObject::New_ctor(StringW("PreviewBar"), components);
-        if (barGo) {
-            barGo->set_layer(5);
-            barGo->get_transform()->SetParent(screen->get_transform(), false);
-            auto* barRect = barGo->GetComponent<UnityEngine::RectTransform*>();
-            if (barRect) {
-                barRect->set_anchorMin(UnityEngine::Vector2(0.5f, 0.5f));
-                barRect->set_anchorMax(UnityEngine::Vector2(0.5f, 0.5f));
-                barRect->set_pivot(UnityEngine::Vector2(0.5f, 0.5f));
-                barRect->set_anchoredPosition(UnityEngine::Vector2(0.0f, -19.6f));
-                barRect->set_sizeDelta(UnityEngine::Vector2(88.0f, 13.4f));
-                gBarRect = barRect;
-            }
-            auto* raw = barGo->GetComponent<UnityEngine::UI::RawImage*>();
-            if (raw) {
-                raw->set_texture(gMapTexture.ptr());
-                raw->set_raycastTarget(true);
-                raw->set_color(textureTint());
-                useNoGlowMaterial(raw);
-            }
-            barGo->AddComponent<LyricPractice::PreviewBarGrabber*>();
-            barGo->SetActive(true);
-            PaperLogger.info("Panel raw images use no-glow material: {}", BSML::Helpers::GetUINoGlowMat() ? "yes" : "no");
+    if (gSettings.showPreview) {
+        // Preview bar label above the waveform.
+        auto* mapHeader = BSML::Lite::CreateText(
+            BSML::Lite::TransformWrapper(screen->get_transform()), StringW("PREVIEW 0:00"), TMPro::FontStyles::Bold, 3.1f,
+            UnityEngine::Vector2(0.0f, -10.4f), UnityEngine::Vector2(88.0f, 3.4f));
+        if (mapHeader) {
+            mapHeader->set_alignment(TMPro::TextAlignmentOptions::Center);
+            mapHeader->set_enableWordWrapping(false);
+            mapHeader->set_color(dim(gSettings.accentA));
+            mapHeader->set_raycastTarget(false);
+            gMapHeaderText = mapHeader;
         }
-    }
 
-    auto* mapHint = BSML::Lite::CreateText(
-        BSML::Lite::TransformWrapper(screen->get_transform()), StringW("Loading preview..."), TMPro::FontStyles::Normal, 3.0f,
-        UnityEngine::Vector2(0.0f, -19.6f), UnityEngine::Vector2(80.0f, 6.0f));
-    if (mapHint) {
-        mapHint->set_alignment(TMPro::TextAlignmentOptions::Center);
-        mapHint->set_color(dim(kColorMuted));
-        mapHint->set_raycastTarget(false);
-        gMapHintText = mapHint;
+        // Horizontal waveform bar across the bottom: drag it to select the start time.
+        auto* mapTex = UnityEngine::Texture2D::New_ctor(kWaveTexW, kWaveTexH, UnityEngine::TextureFormat::RGBA32, false);
+        if (mapTex) {
+            mapTex->set_wrapMode(UnityEngine::TextureWrapMode::Clamp);
+            mapTex->set_filterMode(UnityEngine::FilterMode::Bilinear);
+            gMapTexture = mapTex;
+        }
+        if (gMapTexture) {
+            auto components = ArrayW<System::Type*>(static_cast<il2cpp_array_size_t>(2));
+            components[0] = csTypeOf(UnityEngine::RectTransform*);
+            components[1] = csTypeOf(UnityEngine::UI::RawImage*);
+            auto* barGo = UnityEngine::GameObject::New_ctor(StringW("PreviewBar"), components);
+            if (barGo) {
+                barGo->set_layer(5);
+                barGo->get_transform()->SetParent(screen->get_transform(), false);
+                float waveHeight = clampFloat(gSettings.waveHeight, 0.5f, 1.8f, 1.0f);
+                auto* barRect = barGo->GetComponent<UnityEngine::RectTransform*>();
+                if (barRect) {
+                    barRect->set_anchorMin(UnityEngine::Vector2(0.5f, 0.5f));
+                    barRect->set_anchorMax(UnityEngine::Vector2(0.5f, 0.5f));
+                    barRect->set_pivot(UnityEngine::Vector2(0.5f, 0.5f));
+                    barRect->set_anchoredPosition(UnityEngine::Vector2(0.0f, -19.6f));
+                    barRect->set_sizeDelta(UnityEngine::Vector2(88.0f, 13.4f * waveHeight));
+                    gBarRect = barRect;
+                }
+                auto* raw = barGo->GetComponent<UnityEngine::UI::RawImage*>();
+                if (raw) {
+                    raw->set_texture(gMapTexture.ptr());
+                    raw->set_raycastTarget(true);
+                    raw->set_color(textureTint());
+                    useNoGlowMaterial(raw);
+                }
+                barGo->AddComponent<LyricPractice::PreviewBarGrabber*>();
+                barGo->SetActive(true);
+                PaperLogger.info("Panel raw images use no-glow material: {}", BSML::Helpers::GetUINoGlowMat() ? "yes" : "no");
+            }
+        }
+
+        auto* mapHint = BSML::Lite::CreateText(
+            BSML::Lite::TransformWrapper(screen->get_transform()), StringW("Loading preview..."), TMPro::FontStyles::Normal, 3.0f,
+            UnityEngine::Vector2(0.0f, -19.6f), UnityEngine::Vector2(80.0f, 6.0f));
+        if (mapHint) {
+            mapHint->set_alignment(TMPro::TextAlignmentOptions::Center);
+            mapHint->set_color(dim(kColorMuted));
+            mapHint->set_raycastTarget(false);
+            gMapHintText = mapHint;
+        }
     }
 
     // Play button: plays or stops the song preview from the current start time.
@@ -2512,15 +2890,17 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     }
 
     // Status line under the song name.
-    auto* statusText = BSML::Lite::CreateText(
-        BSML::Lite::TransformWrapper(screen->get_transform()), StringW(""), 3.1f,
-        UnityEngine::Vector2(0.0f, 22.8f), UnityEngine::Vector2(kScreenWidth - 8.0f, 4.2f));
-    if (statusText) {
-        statusText->set_alignment(TMPro::TextAlignmentOptions::Center);
-        statusText->set_enableWordWrapping(false);
-        statusText->set_color(dim(kColorMuted));
-        statusText->set_raycastTarget(false);
-        gStatusText = statusText;
+    if (gSettings.showStatus) {
+        auto* statusText = BSML::Lite::CreateText(
+            BSML::Lite::TransformWrapper(screen->get_transform()), StringW(""), 3.1f,
+            UnityEngine::Vector2(0.0f, 22.8f), UnityEngine::Vector2(kScreenWidth - 8.0f, 4.2f));
+        if (statusText) {
+            statusText->set_alignment(TMPro::TextAlignmentOptions::Center);
+            statusText->set_enableWordWrapping(false);
+            statusText->set_color(dim(kColorMuted));
+            statusText->set_raycastTarget(false);
+            gStatusText = statusText;
+        }
     }
 
     // Draw the preview waveform around the current start time.
@@ -2530,6 +2910,14 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     float startNow = 0.0f;
     if (controller && controller->____practiceSettings) startNow = controller->____practiceSettings->get_startSongTime();
     setWaveTime(startNow, 0.0f);
+
+    if (!gHasLyrics && gSettings.autoDownload && !gSongName.empty()) {
+        std::string key = gSongFolder + "|" + gSongName;
+        if (key != gAutoDownloadKey) {
+            gAutoDownloadKey = key;
+            startDownload();
+        }
+    }
 }
 
 void practiceMenuDeactivated(GlobalNamespace::PracticeViewController* controller) {

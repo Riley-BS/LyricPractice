@@ -5,11 +5,11 @@
 
 #include "lyrics.hpp"
 
-namespace HMUI {
-class ViewController;
-}
 namespace GlobalNamespace {
 class PracticeViewController;
+}
+namespace UnityEngine {
+class GameObject;
 }
 
 namespace lyricpractice {
@@ -39,9 +39,9 @@ void endSession();
 // Loads the mod settings from disk (enabled, panel scale, saved panel pose).
 void loadSettings();
 
-// Callback for the LyricPractice settings tab (Mod Settings).
-void settingsDidActivate(HMUI::ViewController* self, bool firstActivation, bool addedToHierarchy,
-                         bool screenSystemEnabling);
+// Callback for the LyricPractice tab in the Gameplay Setup menu (the modifiers
+// and Total Multiplier menu where ReeSabers also puts its settings).
+void gameplaySetupDidActivate(UnityEngine::GameObject* tab, bool firstActivation);
 
 // Shows the lyrics list in the Practice Mode setup screen: a moveable floating
 // panel with a "Download lyrics" button and a scrollable list of clickable lines.

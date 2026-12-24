@@ -27,6 +27,7 @@
 #include "GlobalNamespace/GameplayCoreSceneSetupData.hpp"
 #include "GlobalNamespace/PracticeSettings.hpp"
 #include "GlobalNamespace/PracticeViewController.hpp"
+#include "UnityEngine/GameObject.hpp"
 
 static modloader::ModInfo modInfo{MOD_ID, VERSION, 0};
 
@@ -452,12 +453,13 @@ MOD_EXTERN_FUNC void late_load() noexcept {
     lyricpractice::loadSettings();
     lyricpractice::setPracticeMenuOpener(&openPracticePanel);
     lyricpractice::initPracticeWatcher();
-    BSML::Register::RegisterSettingsMenu(
+    bool tabRegistered = BSML::Register::RegisterGameplaySetupTab(
         "LyricPractice",
-        [](HMUI::ViewController* self, bool firstActivation, bool addedToHierarchy, bool screenSystemEnabling) {
-            lyricpractice::settingsDidActivate(self, firstActivation, addedToHierarchy, screenSystemEnabling);
+        [](UnityEngine::GameObject* tab, bool firstActivation) {
+            lyricpractice::gameplaySetupDidActivate(tab, firstActivation);
         },
-        false);
+        BSML::MenuType::All);
+    PaperLogger.info("Gameplay Setup tab registered: {}", tabRegistered);
 
     PaperLogger.info("Installing hooks...");
     INSTALL_HOOK(PaperLogger, PracticeMenuActivate);
