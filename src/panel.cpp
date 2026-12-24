@@ -227,6 +227,7 @@ struct MapNote {
     int lane = 0;
     int color = 0; // 0 red, 1 blue, 2 bomb
     int direction = 8; // cut direction 0..7, 8 = any
+    int row = 1; // 0 bottom, 1 middle, 2 top
 };
 struct MapWall {
     float time = 0.0f;
@@ -252,7 +253,8 @@ constexpr float kPreviewBandSeconds = 10.0f;
 // Detailed beat map screen next to the main panel.
 constexpr int kMapDetailW = 192;
 constexpr int kMapDetailH = 288;
-constexpr float kMapDetailWindow = 16.0f;
+constexpr float kMapDetailPast = 0.30f;
+constexpr float kMapDetailAhead = 5.00f;
 SafePtrUnity<BSML::FloatingScreen> gMapScreen;
 SafePtrUnity<UnityEngine::Texture2D> gMapDetailTexture;
 SafePtrUnity<HMUI::CurvedTextMeshPro> gMapDetailHeader;
@@ -876,6 +878,12 @@ int clampDirection(double value) {
     return static_cast<int>(value);
 }
 
+int clampRow(double value) {
+    if (!std::isfinite(value) || value <= 0.0) return 0;
+    if (value >= 2.0) return 2;
+    return static_cast<int>(value);
+}
+
 bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapNote>& notesOut,
                      std::vector<MapWall>& wallsOut, float& bpmOut, float& offsetOut, float& njsOut,
                      std::string& fileOut) {
@@ -991,28 +999,32 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
 
     forEachJsonObject(data, "colorNotes", [&](std::string_view obj) {
         if (notesOut.size() >= kMaxMapNotes) return;
-        double b = 0.0, x = 0.0, c = 0.0, d = 8.0;
+        double b = 0.0, x = 0.0, y = 0.0, c = 0.0, d = 8.0;
         if (!jsonFieldNumber(obj, "b", b)) return;
         jsonFieldNumber(obj, "x", x);
+        jsonFieldNumber(obj, "y", y);
         jsonFieldNumber(obj, "c", c);
         jsonFieldNumber(obj, "d", d);
         MapNote note;
         note.time = beatToSeconds(b);
         if (!validTime(note.time)) return;
         note.lane = clampLane(x);
+        note.row = clampRow(y);
         note.color = c >= 0.5 ? 1 : 0;
         note.direction = clampDirection(d);
         notesOut.push_back(note);
     });
     forEachJsonObject(data, "bombNotes", [&](std::string_view obj) {
         if (notesOut.size() >= kMaxMapNotes) return;
-        double b = 0.0, x = 0.0;
+        double b = 0.0, x = 0.0, y = 0.0;
         if (!jsonFieldNumber(obj, "b", b)) return;
         jsonFieldNumber(obj, "x", x);
+        jsonFieldNumber(obj, "y", y);
         MapNote note;
         note.time = beatToSeconds(b);
         if (!validTime(note.time)) return;
         note.lane = clampLane(x);
+        note.row = clampRow(y);
         note.color = 2;
         notesOut.push_back(note);
     });
@@ -1026,15 +1038,17 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
     });
     forEachJsonObject(data, "_notes", [&](std::string_view obj) {
         if (notesOut.size() >= kMaxMapNotes) return;
-        double t = 0.0, line = 0.0, type = 0.0, dir = 8.0;
+        double t = 0.0, line = 0.0, layer = 0.0, type = 0.0, dir = 8.0;
         if (!jsonFieldNumber(obj, "_time", t)) return;
         jsonFieldNumber(obj, "_lineIndex", line);
+        jsonFieldNumber(obj, "_lineLayer", layer);
         jsonFieldNumber(obj, "_type", type);
         jsonFieldNumber(obj, "_cutDirection", dir);
         MapNote note;
         note.time = beatToSeconds(t);
         if (!validTime(note.time)) return;
         note.lane = clampLane(line);
+        note.row = clampRow(layer);
         note.color = type < 0.5 ? 0 : (type < 1.5 ? 1 : 2);
         note.direction = clampDirection(dir);
         notesOut.push_back(note);
@@ -1676,23 +1690,41 @@ void drawWaveTexture() {
     gMapTexture->Apply();
 }
 
-// Detailed beat map view: 4 lanes, beat grid, walls, notes with cut arrows,
-// bombs, and the playhead line at the current time.
+// Detailed beat map view: a Beat Saber style 3D view of the 4 lanes and 3 rows.
+// Future notes come toward the player at the bottom of the screen.
 void drawMapDetailTexture(float cur) {
     if (!gMapDetailTexture) return;
     const int W = kMapDetailW;
     const int H = kMapDetailH;
-    const float halfWindow = kMapDetailWindow * 0.5f;
-    const float start = cur - halfWindow;
-    const float end = cur + halfWindow;
+    const float nearT = cur - kMapDetailPast;
+    const float span = kMapDetailPast + kMapDetailAhead;
+    const float farT = nearT + span;
+    const float cx = 0.5f * static_cast<float>(W - 1);
+    const float lanePx = 42.0f;
+    const float rowPx = 46.0f;
+    const float yNear = 14.0f;
+    const float yFar = 202.0f;
+    const float depthK = 2.2f;
+    const float qFar = 1.0f / (1.0f + depthK);
+    auto qAt = [&](float u) {
+        if (u < 0.0f) u = 0.0f;
+        if (u > 1.0f) u = 1.0f;
+        float q = 1.0f / (1.0f + depthK * u);
+        return (q - qFar) / (1.0f - qFar);
+    };
+    auto scaleAt = [&](float u) { return 0.30f + 0.70f * qAt(u); };
+    auto floorAt = [&](float u) { return yNear + (yFar - yNear) * (1.0f - qAt(u)); };
+    auto uAt = [&](float t) { return (t - nearT) / span; };
+
     auto colors = ArrayW<UnityEngine::Color>(static_cast<il2cpp_array_size_t>(W * H));
     for (int y = 0; y < H; ++y) {
         float fy = static_cast<float>(y) / static_cast<float>(H - 1);
         for (int x = 0; x < W; ++x) {
-            int lane = (x * 4) / W;
-            float shade = (lane % 2 == 0) ? 0.0f : 1.0f;
-            colors[y * W + x] = UnityEngine::Color(0.018f + 0.010f * shade, 0.028f + 0.012f * shade,
-                                                   0.085f + 0.030f * shade + 0.020f * fy, 1.0f);
+            float fx = (static_cast<float>(x) - cx) / static_cast<float>(W);
+            float horizon = std::exp(-fx * fx * 6.0f) * (fy > 0.55f ? (fy - 0.55f) / 0.45f : 0.0f);
+            colors[y * W + x] = UnityEngine::Color(0.018f + 0.020f * fy + 0.02f * horizon,
+                                                   0.026f + 0.036f * fy + 0.06f * horizon,
+                                                   0.080f + 0.105f * fy + 0.16f * horizon, 1.0f);
         }
     }
     auto blend = [&](int x, int y, const UnityEngine::Color& c, float a) {
@@ -1705,53 +1737,167 @@ void drawMapDetailTexture(float cur) {
         dst.b = dst.b * (1.0f - a) + c.b * a;
         dst.a = 1.0f;
     };
-    auto fillRect = [&](int x0, int y0, int x1, int y1, const UnityEngine::Color& c, float a) {
-        if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
-        if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
-        for (int y = y0; y <= y1; ++y)
-            for (int x = x0; x <= x1; ++x) blend(x, y, c, a);
+    auto fillPoly = [&](const float* px, const float* py, int n, const UnityEngine::Color& c, float a) {
+        float minY = py[0], maxY = py[0];
+        for (int i = 1; i < n; ++i) {
+            if (py[i] < minY) minY = py[i];
+            if (py[i] > maxY) maxY = py[i];
+        }
+        int y0 = static_cast<int>(std::floor(minY));
+        int y1 = static_cast<int>(std::ceil(maxY));
+        if (y0 < 0) y0 = 0;
+        if (y1 >= H) y1 = H - 1;
+        for (int y = y0; y <= y1; ++y) {
+            float sy = static_cast<float>(y) + 0.5f;
+            float xs[8];
+            int cnt = 0;
+            for (int i = 0; i < n && cnt < 8; ++i) {
+                int j = (i + 1) % n;
+                float ya = py[i], yb = py[j];
+                if ((ya <= sy && yb > sy) || (yb <= sy && ya > sy)) {
+                    float xa = px[i], xb = px[j];
+                    xs[cnt++] = xa + (xb - xa) * (sy - ya) / (yb - ya);
+                }
+            }
+            if (cnt < 2) continue;
+            float lo = xs[0], hi = xs[0];
+            for (int k = 1; k < cnt; ++k) {
+                if (xs[k] < lo) lo = xs[k];
+                if (xs[k] > hi) hi = xs[k];
+            }
+            int ix0 = static_cast<int>(std::floor(lo));
+            int ix1 = static_cast<int>(std::ceil(hi));
+            if (ix0 < 0) ix0 = 0;
+            if (ix1 >= W) ix1 = W - 1;
+            for (int x = ix0; x <= ix1; ++x) blend(x, y, c, a);
+        }
     };
-    auto timeToY = [&](float t) { return static_cast<int>((end - t) / kMapDetailWindow * static_cast<float>(H - 1)); };
+    auto fillRoundRect = [&](float px0, float py0, float hw, float hh, float rad, const UnityEngine::Color& c, float a) {
+        int x0 = static_cast<int>(std::floor(px0 - hw));
+        int x1 = static_cast<int>(std::ceil(px0 + hw));
+        int y0 = static_cast<int>(std::floor(py0 - hh));
+        int y1 = static_cast<int>(std::ceil(py0 + hh));
+        if (rad > hw) rad = hw;
+        if (rad > hh) rad = hh;
+        if (rad < 0.0f) rad = 0.0f;
+        for (int y = y0; y <= y1; ++y) {
+            for (int x = x0; x <= x1; ++x) {
+                if (x < 0 || x >= W || y < 0 || y >= H) continue;
+                float dx = std::fabs(static_cast<float>(x) + 0.5f - px0) - (hw - rad);
+                float dy = std::fabs(static_cast<float>(y) + 0.5f - py0) - (hh - rad);
+                float ox = dx > 0.0f ? dx : 0.0f;
+                float oy = dy > 0.0f ? dy : 0.0f;
+                float dist = std::sqrt(ox * ox + oy * oy) + std::min(std::max(dx, dy), 0.0f) - rad;
+                if (dist <= 0.0f) blend(x, y, c, a);
+            }
+        }
+    };
+    auto drawLine = [&](float x0, float y0, float x1, float y1, float thick, const UnityEngine::Color& c, float a) {
+        float dx = x1 - x0, dy = y1 - y0;
+        float steps = std::max(std::fabs(dx), std::fabs(dy));
+        int n = static_cast<int>(steps);
+        if (n < 1) n = 1;
+        if (thick < 1.0f) thick = 1.0f;
+        for (int i = 0; i <= n; ++i) {
+            float t = static_cast<float>(i) / static_cast<float>(n);
+            float px = x0 + dx * t, py = y0 + dy * t;
+            int ix0 = static_cast<int>(std::floor(px - thick * 0.5f));
+            int ix1 = static_cast<int>(std::floor(px + thick * 0.5f));
+            int iy0 = static_cast<int>(std::floor(py - thick * 0.5f));
+            int iy1 = static_cast<int>(std::floor(py + thick * 0.5f));
+            for (int yy = iy0; yy <= iy1; ++yy)
+                for (int xx = ix0; xx <= ix1; ++xx) blend(xx, yy, c, a);
+        }
+    };
 
-    // Lane dividers.
-    for (int lane = 1; lane < 4; ++lane) {
-        int lx = (W * lane) / 4;
-        for (int y = 0; y < H; ++y) {
-            blend(lx - 1, y, UnityEngine::Color(0.35f, 0.55f, 1.0f, 1.0f), 0.18f);
-            blend(lx, y, UnityEngine::Color(0.35f, 0.55f, 1.0f, 1.0f), 0.42f);
+    // Receding floor grid: 4 lanes wide, 3 rows high, built in depth strips.
+    const int kStrips = 12;
+    for (int st = 0; st < kStrips; ++st) {
+        float uA = static_cast<float>(st) / static_cast<float>(kStrips);
+        float uB = static_cast<float>(st + 1) / static_cast<float>(kStrips);
+        float sA = scaleAt(uA), sB = scaleAt(uB);
+        float fA = floorAt(uA), fB = floorAt(uB);
+        float tA = fA + 3.0f * rowPx * sA, tB = fB + 3.0f * rowPx * sB;
+        for (int lane = 0; lane < 4; ++lane) {
+            float x0 = static_cast<float>(lane - 2), x1 = static_cast<float>(lane - 1);
+            float px[6] = { cx + x0 * lanePx * sA, cx + x1 * lanePx * sA, cx + x1 * lanePx * sA,
+                            cx + x1 * lanePx * sB, cx + x0 * lanePx * sB, cx + x0 * lanePx * sA };
+            float py[6] = { fA, fA, tA, tB, tB, tA };
+            float shade = (lane % 2 == 0) ? 0.0f : 1.0f;
+            fillPoly(px, py, 6, UnityEngine::Color(0.045f + 0.012f * shade, 0.070f + 0.016f * shade,
+                                                  0.140f + 0.030f * shade, 1.0f), 1.0f);
         }
     }
-    // Beat grid. Brighter every 4 beats. Falls back to 1 second lines.
+
+    // Side rails (left red, right blue) and lane dividers on the floor.
+    const int kSamples = 10;
+    for (int wy = 0; wy <= 3; ++wy) {
+        for (int side = -1; side <= 1; side += 2) {
+            const UnityEngine::Color col = side < 0 ? UnityEngine::Color(1.0f, 0.30f, 0.38f, 1.0f)
+                                                   : UnityEngine::Color(0.30f, 0.58f, 1.0f, 1.0f);
+            float alpha = (wy == 0 || wy == 3) ? 0.65f : 0.34f;
+            for (int i = 0; i < kSamples; ++i) {
+                float uA = static_cast<float>(i) / static_cast<float>(kSamples);
+                float uB = static_cast<float>(i + 1) / static_cast<float>(kSamples);
+                float sA = scaleAt(uA), sB = scaleAt(uB);
+                float xA = cx + static_cast<float>(side) * 2.0f * lanePx * sA;
+                float xB = cx + static_cast<float>(side) * 2.0f * lanePx * sB;
+                float yA = floorAt(uA) + static_cast<float>(wy) * rowPx * sA;
+                float yB = floorAt(uB) + static_cast<float>(wy) * rowPx * sB;
+                drawLine(xA, yA, xB, yB, (wy == 0 || wy == 3) ? 1.6f : 1.1f, col, alpha);
+            }
+        }
+    }
+    for (int laneLine = -1; laneLine <= 1; ++laneLine) {
+        for (int i = 0; i < kSamples; ++i) {
+            float uA = static_cast<float>(i) / static_cast<float>(kSamples);
+            float uB = static_cast<float>(i + 1) / static_cast<float>(kSamples);
+            float sA = scaleAt(uA), sB = scaleAt(uB);
+            float xA = cx + static_cast<float>(laneLine) * lanePx * sA;
+            float xB = cx + static_cast<float>(laneLine) * lanePx * sB;
+            drawLine(xA, floorAt(uA), xB, floorAt(uB), 1.1f, UnityEngine::Color(0.42f, 0.62f, 1.0f, 1.0f), 0.36f);
+        }
+    }
+
+    // Beat lines across the lanes. Brighter every 4 beats. Falls back to 1 second lines.
+    auto drawBeatAt = [&](float t, float alpha, const UnityEngine::Color& c) {
+        float u = uAt(t);
+        if (u < 0.0f || u > 1.0f) return;
+        float s = scaleAt(u);
+        float f = floorAt(u);
+        float halfW = 2.0f * lanePx * s;
+        drawLine(cx - halfW, f, cx + halfW, f, 1.0f, c, alpha * 0.45f);
+        float y = f + 1.5f * rowPx * s;
+        drawLine(cx - halfW, y, cx + halfW, y, std::max(1.0f, 1.2f + 1.4f * s), c, alpha);
+    };
     float bpm = gMapBpm;
     if (std::isfinite(bpm) && bpm > 10.0f && bpm < 2000.0f) {
         float period = 60.0f / bpm;
-        long long firstBeat = static_cast<long long>(std::floor((start - gMapOffset) / period));
-        for (int i = 0; i < 700; ++i) {
+        long long firstBeat = static_cast<long long>(std::floor((nearT - gMapOffset) / period));
+        for (int i = 0; i < 2000; ++i) {
             long long beatIndex = firstBeat + i;
             float t = gMapOffset + static_cast<float>(beatIndex) * period;
-            if (t > end) break;
-            if (t < start) continue;
-            int y = timeToY(t);
-            float a = (beatIndex % 4 == 0) ? 0.22f : 0.075f;
-            for (int x = 2; x < W - 2; ++x) blend(x, y, UnityEngine::Color(0.45f, 0.68f, 1.0f, 1.0f), a);
+            if (t > farT) break;
+            if (t < nearT) continue;
+            if (beatIndex % 4 == 0) drawBeatAt(t, 0.42f, UnityEngine::Color(0.50f, 0.72f, 1.0f, 1.0f));
+            else drawBeatAt(t, 0.16f, UnityEngine::Color(0.40f, 0.60f, 1.0f, 1.0f));
         }
     } else {
-        int firstSec = static_cast<int>(std::floor(start));
-        for (int s = firstSec; s <= static_cast<int>(std::ceil(end)); ++s) {
-            int y = timeToY(static_cast<float>(s));
-            for (int x = 2; x < W - 2; ++x) blend(x, y, UnityEngine::Color(0.45f, 0.68f, 1.0f, 1.0f), 0.10f);
+        int firstSec = static_cast<int>(std::floor(nearT));
+        for (int sec = firstSec; sec <= static_cast<int>(std::ceil(farT)); ++sec) {
+            float t = static_cast<float>(sec);
+            if (t >= nearT && t <= farT) drawBeatAt(t, 0.16f, UnityEngine::Color(0.40f, 0.60f, 1.0f, 1.0f));
         }
     }
-    // Walls.
+
+    // Walls: translucent purple blocks across the lanes.
     for (const auto& wall : gMapWalls) {
         if (!std::isfinite(wall.time) || !std::isfinite(wall.duration)) continue;
         float t0 = wall.time;
         float t1 = wall.time + (wall.duration > 0.05f ? wall.duration : 0.05f);
-        if (t1 < start || t0 > end) continue;
-        float c0 = t0 > start ? t0 : start;
-        float c1 = t1 < end ? t1 : end;
-        int y0 = timeToY(c1);
-        int y1 = timeToY(c0);
+        if (t1 < nearT || t0 > farT) continue;
+        if (t0 < nearT) t0 = nearT;
+        if (t1 > farT) t1 = farT;
         int laneX = wall.x;
         if (laneX < 0) laneX = 0;
         if (laneX > 3) laneX = 3;
@@ -1759,98 +1905,103 @@ void drawMapDetailTexture(float cur) {
         if (wallW < 1) wallW = 1;
         if (laneX + wallW > 4) wallW = 4 - laneX;
         if (wallW < 1) wallW = 1;
-        int x0 = (laneX * W) / 4 + 3;
-        int x1 = ((laneX + wallW) * W) / 4 - 4;
-        if (x1 <= x0) x1 = x0 + 6;
-        fillRect(x0, y0, x1, y1, UnityEngine::Color(0.62f, 0.34f, 0.95f, 1.0f), 0.24f);
-        for (int y = y0; y <= y1; ++y) {
-            blend(x0, y, UnityEngine::Color(0.78f, 0.55f, 1.0f, 1.0f), 0.55f);
-            blend(x1, y, UnityEngine::Color(0.78f, 0.55f, 1.0f, 1.0f), 0.55f);
+        float x0 = static_cast<float>(laneX - 2), x1 = static_cast<float>(laneX + wallW - 2);
+        float u0 = uAt(t0), u1 = uAt(t1);
+        float s0 = scaleAt(u0), s1 = scaleAt(u1);
+        float f0 = floorAt(u0), f1 = floorAt(u1);
+        float top0 = f0 + 3.0f * rowPx * s0;
+        float top1 = f1 + 3.0f * rowPx * s1;
+        float xL0 = cx + x0 * lanePx * s0, xR0 = cx + x1 * lanePx * s0;
+        float xL1 = cx + x0 * lanePx * s1, xR1 = cx + x1 * lanePx * s1;
+        float px[6] = { xL0, xR0, xR1, xR1, xL1, xL0 };
+        float py[6] = { f0, f0, f1, top1, top1, top0 };
+        fillPoly(px, py, 6, UnityEngine::Color(0.62f, 0.32f, 0.95f, 1.0f), 0.22f);
+        UnityEngine::Color edge(0.80f, 0.58f, 1.0f, 1.0f);
+        for (int i = 0; i < 6; ++i) {
+            int j = (i + 1) % 6;
+            drawLine(px[i], py[i], px[j], py[j], 1.2f, edge, 0.60f);
         }
     }
-    // Playhead line at the current time.
-    int playY = timeToY(cur);
-    for (int x = 2; x < W - 2; ++x) {
-        for (int d = -3; d <= 3; ++d) {
-            float a = (d == 0) ? 0.95f : ((d == -1 || d == 1) ? 0.35f : 0.12f);
-            blend(x, playY + d, UnityEngine::Color(0.35f, 0.95f, 1.0f, 1.0f), a);
+
+    // Playhead at the current time.
+    {
+        float u = uAt(cur);
+        if (u >= 0.0f && u <= 1.0f) {
+            float s = scaleAt(u);
+            float f = floorAt(u);
+            float topY = f + 3.0f * rowPx * s;
+            float halfW = 2.0f * lanePx * s;
+            drawLine(cx - halfW, f, cx + halfW, f, 2.2f + 1.6f * s, UnityEngine::Color(0.35f, 0.95f, 1.0f, 1.0f), 0.32f);
+            drawLine(cx - halfW, f, cx + halfW, f, std::max(1.5f, 1.0f + 1.8f * s), UnityEngine::Color(0.55f, 1.0f, 1.0f, 1.0f), 0.95f);
+            drawLine(cx - halfW, topY, cx + halfW, topY, 1.0f, UnityEngine::Color(0.35f, 0.95f, 1.0f, 1.0f), 0.14f);
         }
     }
-    // Small cut direction arrow drawn inside a note block.
-    auto drawArrow = [&](int cx, int cy, int dir, const UnityEngine::Color& color) {
-        switch (dir) {
-            case 0: // up
-                for (int i = -3; i <= 3; ++i) blend(cx, cy + i, color, 0.95f);
-                blend(cx - 2, cy - 1, color, 0.95f); blend(cx - 1, cy - 2, color, 0.95f);
-                blend(cx + 1, cy - 2, color, 0.95f); blend(cx + 2, cy - 1, color, 0.95f);
-                break;
-            case 1: // down
-                for (int i = -3; i <= 3; ++i) blend(cx, cy + i, color, 0.95f);
-                blend(cx - 2, cy + 1, color, 0.95f); blend(cx - 1, cy + 2, color, 0.95f);
-                blend(cx + 1, cy + 2, color, 0.95f); blend(cx + 2, cy + 1, color, 0.95f);
-                break;
-            case 2: // left
-                for (int i = -5; i <= 5; ++i) blend(cx + i, cy, color, 0.95f);
-                blend(cx - 3, cy - 2, color, 0.95f); blend(cx - 2, cy - 1, color, 0.95f);
-                blend(cx - 3, cy + 2, color, 0.95f); blend(cx - 2, cy + 1, color, 0.95f);
-                break;
-            case 3: // right
-                for (int i = -5; i <= 5; ++i) blend(cx + i, cy, color, 0.95f);
-                blend(cx + 3, cy - 2, color, 0.95f); blend(cx + 2, cy - 1, color, 0.95f);
-                blend(cx + 3, cy + 2, color, 0.95f); blend(cx + 2, cy + 1, color, 0.95f);
-                break;
-            case 4: // up-left
-                for (int i = -3; i <= 3; ++i) blend(cx + i, cy + i, color, 0.95f);
-                blend(cx - 2, cy - 3, color, 0.95f); blend(cx - 1, cy - 3, color, 0.95f);
-                blend(cx - 3, cy - 2, color, 0.95f); blend(cx - 3, cy - 1, color, 0.95f);
-                break;
-            case 5: // up-right
-                for (int i = -3; i <= 3; ++i) blend(cx + i, cy - i, color, 0.95f);
-                blend(cx + 2, cy - 3, color, 0.95f); blend(cx + 1, cy - 3, color, 0.95f);
-                blend(cx + 3, cy - 2, color, 0.95f); blend(cx + 3, cy - 1, color, 0.95f);
-                break;
-            case 6: // down-left
-                for (int i = -3; i <= 3; ++i) blend(cx + i, cy - i, color, 0.95f);
-                blend(cx - 2, cy + 3, color, 0.95f); blend(cx - 1, cy + 3, color, 0.95f);
-                blend(cx - 3, cy + 2, color, 0.95f); blend(cx - 3, cy + 1, color, 0.95f);
-                break;
-            case 7: // down-right
-                for (int i = -3; i <= 3; ++i) blend(cx + i, cy + i, color, 0.95f);
-                blend(cx + 2, cy + 3, color, 0.95f); blend(cx + 1, cy + 3, color, 0.95f);
-                blend(cx + 3, cy + 2, color, 0.95f); blend(cx + 3, cy + 1, color, 0.95f);
-                break;
-            default: // any direction: dot
-                for (int yy = -1; yy <= 1; ++yy)
-                    for (int xx = -1; xx <= 1; ++xx) blend(cx + xx, cy + yy, color, 0.95f);
-                break;
+
+    // Notes and bombs, far to near so near notes stay on top.
+    auto drawArrow = [&](float px0, float py0, int dir, float size, const UnityEngine::Color& c) {
+        if (dir < 0 || dir > 7) {
+            float r = std::max(1.2f, size * 0.22f);
+            fillRoundRect(px0, py0, r, r, r, c, 0.95f);
+            return;
         }
+        static const float dirs[8][2] = { {0.0f, 1.0f},  {0.0f, -1.0f}, {-1.0f, 0.0f}, {1.0f, 0.0f},
+                                          {-0.707f, 0.707f}, {0.707f, 0.707f}, {-0.707f, -0.707f}, {0.707f, -0.707f} };
+        float dx = dirs[dir][0], dy = dirs[dir][1];
+        float len = size * 0.80f;
+        float thick = std::max(1.0f, size * 0.26f);
+        float endX = px0 + dx * len, endY = py0 + dy * len;
+        drawLine(px0 - dx * len * 0.8f, py0 - dy * len * 0.8f, endX, endY, thick, c, 0.96f);
+        float pxn = -dy, pyn = dx;
+        float headBack = size * 0.55f, headSide = size * 0.46f;
+        drawLine(endX, endY, endX - dx * headBack + pxn * headSide, endY - dy * headBack + pyn * headSide, thick, c, 0.96f);
+        drawLine(endX, endY, endX - dx * headBack - pxn * headSide, endY - dy * headBack - pyn * headSide, thick, c, 0.96f);
     };
-    // Notes and bombs.
+    std::vector<const MapNote*> visible;
+    visible.reserve(gMapNotes.size());
     for (const auto& note : gMapNotes) {
-        if (!std::isfinite(note.time) || note.time < start || note.time > end) continue;
-        int lane = note.lane;
+        if (!std::isfinite(note.time)) continue;
+        if (note.time < nearT || note.time > farT) continue;
+        visible.push_back(&note);
+    }
+    std::sort(visible.begin(), visible.end(), [](const MapNote* a, const MapNote* b) { return a->time > b->time; });
+    for (const MapNote* note : visible) {
+        float u = uAt(note->time);
+        float s = scaleAt(u);
+        int lane = note->lane;
         if (lane < 0) lane = 0;
         if (lane > 3) lane = 3;
-        int cx = static_cast<int>((lane + 0.5f) * static_cast<float>(W) / 4.0f);
-        int cy = timeToY(note.time);
-        bool bomb = note.color == 2;
+        int row = note->row;
+        if (row < 0) row = 0;
+        if (row > 2) row = 2;
+        float wx = static_cast<float>(lane) + 0.5f - 2.0f;
+        float wy = static_cast<float>(row) + 0.5f;
+        float px0 = cx + wx * lanePx * s;
+        float py0 = floorAt(u) + wy * rowPx * s;
+        float hw = std::max(4.6f, 15.5f * s);
+        float hh = std::max(4.6f, 16.5f * s);
+        float rad = std::max(1.5f, std::min(hw, hh) * 0.34f);
+        bool bomb = note->color == 2;
         if (bomb) {
-            fillRect(cx - 8, cy - 5, cx + 8, cy + 5, UnityEngine::Color(0.55f, 0.48f, 0.20f, 1.0f), 0.32f);
-            fillRect(cx - 6, cy - 3, cx + 6, cy + 3, UnityEngine::Color(0.95f, 0.85f, 0.30f, 1.0f), 0.98f);
-            fillRect(cx - 2, cy - 1, cx + 2, cy + 1, UnityEngine::Color(0.15f, 0.12f, 0.06f, 1.0f), 0.85f);
+            fillRoundRect(px0, py0, hw + 2.6f, hh + 2.6f, rad + 2.0f, UnityEngine::Color(0.55f, 0.45f, 0.12f, 1.0f), 0.32f);
+            fillRoundRect(px0, py0, hw, hh, rad, UnityEngine::Color(0.98f, 0.86f, 0.25f, 1.0f), 0.98f);
+            float dot = std::max(1.6f, std::min(hw, hh) * 0.30f);
+            fillRoundRect(px0, py0, dot, dot, dot, UnityEngine::Color(0.16f, 0.13f, 0.06f, 1.0f), 0.88f);
             continue;
         }
-        bool blue = note.color == 1;
-        const UnityEngine::Color glow = blue ? UnityEngine::Color(0.15f, 0.38f, 0.80f, 1.0f)
-                                             : UnityEngine::Color(0.75f, 0.12f, 0.18f, 1.0f);
-        const UnityEngine::Color core = blue ? UnityEngine::Color(0.25f, 0.56f, 1.0f, 1.0f)
-                                             : UnityEngine::Color(1.0f, 0.25f, 0.30f, 1.0f);
-        int hw = 12;
-        int hh = 4;
-        fillRect(cx - hw - 2, cy - hh - 2, cx + hw + 2, cy + hh + 2, glow, 0.32f);
-        fillRect(cx - hw, cy - hh, cx + hw, cy + hh, core, 0.98f);
-        drawArrow(cx, cy, note.direction, UnityEngine::Color(1.0f, 0.96f, 0.88f, 1.0f));
+        bool blue = note->color == 1;
+        UnityEngine::Color glow = blue ? UnityEngine::Color(0.10f, 0.32f, 0.80f, 1.0f)
+                                       : UnityEngine::Color(0.78f, 0.10f, 0.16f, 1.0f);
+        UnityEngine::Color core = blue ? UnityEngine::Color(0.22f, 0.55f, 1.0f, 1.0f)
+                                       : UnityEngine::Color(1.0f, 0.22f, 0.28f, 1.0f);
+        fillRoundRect(px0, py0, hw + 2.8f, hh + 2.8f, rad + 2.2f, glow, 0.34f);
+        fillRoundRect(px0, py0, hw, hh, rad, core, 0.98f);
+        drawLine(px0 - hw * 0.55f, py0 + hh * 0.62f, px0 + hw * 0.55f, py0 + hh * 0.62f,
+                 std::max(1.0f, hh * 0.14f), UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f), 0.28f);
+        float arrowSize = std::min(hw, hh) * 0.62f;
+        if (arrowSize < 2.0f) arrowSize = 2.0f;
+        drawArrow(px0, py0, note->direction, arrowSize, UnityEngine::Color(1.0f, 0.97f, 0.90f, 1.0f));
     }
+
     // Rounded corners + neon frame.
     const float rad = 8.0f;
     const float fcx = static_cast<float>(W - 1) * 0.5f;
