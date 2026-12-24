@@ -253,10 +253,13 @@ constexpr float kPreviewBandSeconds = 10.0f;
 // Detailed beat map screen next to the main panel.
 constexpr int kMapDetailW = 192;
 constexpr int kMapDetailH = 288;
-constexpr float kMapDetailPast = 0.30f;
-constexpr float kMapDetailAhead = 5.00f;
+constexpr float kMapDetailPast = 0.15f;
+constexpr float kMapDetailAhead = 3.60f;
+constexpr int kMapOverviewW = 256;
+constexpr int kMapOverviewH = 24;
 SafePtrUnity<BSML::FloatingScreen> gMapScreen;
 SafePtrUnity<UnityEngine::Texture2D> gMapDetailTexture;
+SafePtrUnity<UnityEngine::Texture2D> gMapOverviewTexture;
 SafePtrUnity<HMUI::CurvedTextMeshPro> gMapDetailHeader;
 SafePtrUnity<HMUI::CurvedTextMeshPro> gMapDetailInfoText;
 float gMapDetailLastTime = -1000.0f;
@@ -1772,7 +1775,7 @@ void drawWaveTexture() {
     gMapTexture->Apply();
 }
 
-// Detailed beat map view: a Beat Saber style 3D view of the 4 lanes and 3 rows.
+// Detailed beat map view: a clean Beat Saber style 3D view of the 4 lanes and 3 rows.
 // Future notes come toward the player at the bottom of the screen.
 void drawMapDetailTexture(float cur) {
     if (!gMapDetailTexture) return;
@@ -1803,10 +1806,10 @@ void drawMapDetailTexture(float cur) {
         float fy = static_cast<float>(y) / static_cast<float>(H - 1);
         for (int x = 0; x < W; ++x) {
             float fx = (static_cast<float>(x) - cx) / static_cast<float>(W);
-            float horizon = std::exp(-fx * fx * 6.0f) * (fy > 0.55f ? (fy - 0.55f) / 0.45f : 0.0f);
-            colors[y * W + x] = UnityEngine::Color(0.018f + 0.020f * fy + 0.02f * horizon,
-                                                   0.026f + 0.036f * fy + 0.06f * horizon,
-                                                   0.080f + 0.105f * fy + 0.16f * horizon, 1.0f);
+            float horizon = std::exp(-fx * fx * 5.0f) * (fy > 0.6f ? (fy - 0.6f) / 0.4f : 0.0f) * 0.45f;
+            colors[y * W + x] = UnityEngine::Color(0.018f + 0.014f * fy + 0.006f * horizon,
+                                                   0.026f + 0.024f * fy + 0.016f * horizon,
+                                                   0.075f + 0.075f * fy + 0.040f * horizon, 1.0f);
         }
     }
     auto blend = [&](int x, int y, const UnityEngine::Color& c, float a) {
@@ -1892,8 +1895,8 @@ void drawMapDetailTexture(float cur) {
         }
     };
 
-    // Receding floor grid: 4 lanes wide, 3 rows high, built in depth strips.
-    const int kStrips = 12;
+    // Receding floor: 4 lanes wide, 3 rows high, built in depth strips. Calm, dark blue.
+    const int kStrips = 10;
     for (int st = 0; st < kStrips; ++st) {
         float uA = static_cast<float>(st) / static_cast<float>(kStrips);
         float uB = static_cast<float>(st + 1) / static_cast<float>(kStrips);
@@ -1906,18 +1909,17 @@ void drawMapDetailTexture(float cur) {
                             cx + x1 * lanePx * sB, cx + x0 * lanePx * sB, cx + x0 * lanePx * sA };
             float py[6] = { fA, fA, tA, tB, tB, tA };
             float shade = (lane % 2 == 0) ? 0.0f : 1.0f;
-            fillPoly(px, py, 6, UnityEngine::Color(0.045f + 0.012f * shade, 0.070f + 0.016f * shade,
-                                                  0.140f + 0.030f * shade, 1.0f), 1.0f);
+            fillPoly(px, py, 6, UnityEngine::Color(0.040f + 0.008f * shade, 0.062f + 0.010f * shade,
+                                                  0.125f + 0.020f * shade, 1.0f), 1.0f);
         }
     }
 
-    // Side rails (left red, right blue) and lane dividers on the floor.
+    // Only the outer side rails (red left, blue right) and the 3 lane dividers on the floor.
     const int kSamples = 10;
-    for (int wy = 0; wy <= 3; ++wy) {
+    for (int wy = 0; wy <= 3; wy += 3) {
         for (int side = -1; side <= 1; side += 2) {
             const UnityEngine::Color col = side < 0 ? UnityEngine::Color(1.0f, 0.30f, 0.38f, 1.0f)
                                                    : UnityEngine::Color(0.30f, 0.58f, 1.0f, 1.0f);
-            float alpha = (wy == 0 || wy == 3) ? 0.65f : 0.34f;
             for (int i = 0; i < kSamples; ++i) {
                 float uA = static_cast<float>(i) / static_cast<float>(kSamples);
                 float uB = static_cast<float>(i + 1) / static_cast<float>(kSamples);
@@ -1926,7 +1928,7 @@ void drawMapDetailTexture(float cur) {
                 float xB = cx + static_cast<float>(side) * 2.0f * lanePx * sB;
                 float yA = floorAt(uA) + static_cast<float>(wy) * rowPx * sA;
                 float yB = floorAt(uB) + static_cast<float>(wy) * rowPx * sB;
-                drawLine(xA, yA, xB, yB, (wy == 0 || wy == 3) ? 1.6f : 1.1f, col, alpha);
+                drawLine(xA, yA, xB, yB, 1.2f, col, 0.55f);
             }
         }
     }
@@ -1937,20 +1939,19 @@ void drawMapDetailTexture(float cur) {
             float sA = scaleAt(uA), sB = scaleAt(uB);
             float xA = cx + static_cast<float>(laneLine) * lanePx * sA;
             float xB = cx + static_cast<float>(laneLine) * lanePx * sB;
-            drawLine(xA, floorAt(uA), xB, floorAt(uB), 1.1f, UnityEngine::Color(0.42f, 0.62f, 1.0f, 1.0f), 0.36f);
+            drawLine(xA, floorAt(uA), xB, floorAt(uB), 1.0f, UnityEngine::Color(0.42f, 0.62f, 1.0f, 1.0f), 0.22f);
         }
     }
 
-    // Beat lines across the lanes. Brighter every 4 beats. Falls back to 1 second lines.
-    auto drawBeatAt = [&](float t, float alpha, const UnityEngine::Color& c) {
+    // One soft line every 4 beats. Falls back to 1 second lines.
+    auto drawBeatAt = [&](float t, float alpha) {
         float u = uAt(t);
         if (u < 0.0f || u > 1.0f) return;
         float s = scaleAt(u);
-        float f = floorAt(u);
         float halfW = 2.0f * lanePx * s;
-        drawLine(cx - halfW, f, cx + halfW, f, 1.0f, c, alpha * 0.45f);
-        float y = f + 1.5f * rowPx * s;
-        drawLine(cx - halfW, y, cx + halfW, y, std::max(1.0f, 1.2f + 1.4f * s), c, alpha);
+        float y = floorAt(u) + 1.5f * rowPx * s;
+        drawLine(cx - halfW, y, cx + halfW, y, std::max(1.0f, 1.0f + 0.8f * s),
+                 UnityEngine::Color(0.50f, 0.72f, 1.0f, 1.0f), alpha);
     };
     float bpm = gMapBpm;
     if (std::isfinite(bpm) && bpm > 10.0f && bpm < 2000.0f) {
@@ -1961,18 +1962,18 @@ void drawMapDetailTexture(float cur) {
             float t = gMapOffset + static_cast<float>(beatIndex) * period;
             if (t > farT) break;
             if (t < nearT) continue;
-            if (beatIndex % 4 == 0) drawBeatAt(t, 0.42f, UnityEngine::Color(0.50f, 0.72f, 1.0f, 1.0f));
-            else drawBeatAt(t, 0.16f, UnityEngine::Color(0.40f, 0.60f, 1.0f, 1.0f));
+            if (beatIndex % 4 != 0) continue;
+            drawBeatAt(t, 0.30f);
         }
     } else {
         int firstSec = static_cast<int>(std::floor(nearT));
         for (int sec = firstSec; sec <= static_cast<int>(std::ceil(farT)); ++sec) {
             float t = static_cast<float>(sec);
-            if (t >= nearT && t <= farT) drawBeatAt(t, 0.16f, UnityEngine::Color(0.40f, 0.60f, 1.0f, 1.0f));
+            if (t >= nearT && t <= farT) drawBeatAt(t, 0.12f);
         }
     }
 
-    // Walls: translucent purple blocks across the lanes.
+    // Walls: subtle translucent purple blocks.
     for (const auto& wall : gMapWalls) {
         if (!std::isfinite(wall.time) || !std::isfinite(wall.duration)) continue;
         float t0 = wall.time;
@@ -1997,25 +1998,24 @@ void drawMapDetailTexture(float cur) {
         float xL1 = cx + x0 * lanePx * s1, xR1 = cx + x1 * lanePx * s1;
         float px[6] = { xL0, xR0, xR1, xR1, xL1, xL0 };
         float py[6] = { f0, f0, f1, top1, top1, top0 };
-        fillPoly(px, py, 6, UnityEngine::Color(0.62f, 0.32f, 0.95f, 1.0f), 0.22f);
+        fillPoly(px, py, 6, UnityEngine::Color(0.62f, 0.32f, 0.95f, 1.0f), 0.15f);
         UnityEngine::Color edge(0.80f, 0.58f, 1.0f, 1.0f);
         for (int i = 0; i < 6; ++i) {
             int j = (i + 1) % 6;
-            drawLine(px[i], py[i], px[j], py[j], 1.2f, edge, 0.60f);
+            drawLine(px[i], py[i], px[j], py[j], 1.0f, edge, 0.40f);
         }
     }
 
-    // Playhead at the current time.
+    // Playhead: one bright cyan line at the current time on the floor.
     {
         float u = uAt(cur);
         if (u >= 0.0f && u <= 1.0f) {
             float s = scaleAt(u);
             float f = floorAt(u);
-            float topY = f + 3.0f * rowPx * s;
             float halfW = 2.0f * lanePx * s;
-            drawLine(cx - halfW, f, cx + halfW, f, 2.2f + 1.6f * s, UnityEngine::Color(0.35f, 0.95f, 1.0f, 1.0f), 0.32f);
-            drawLine(cx - halfW, f, cx + halfW, f, std::max(1.5f, 1.0f + 1.8f * s), UnityEngine::Color(0.55f, 1.0f, 1.0f, 1.0f), 0.95f);
-            drawLine(cx - halfW, topY, cx + halfW, topY, 1.0f, UnityEngine::Color(0.35f, 0.95f, 1.0f, 1.0f), 0.14f);
+            drawLine(cx - halfW, f, cx + halfW, f, 2.0f + 1.2f * s, UnityEngine::Color(0.35f, 0.95f, 1.0f, 1.0f), 0.20f);
+            drawLine(cx - halfW, f, cx + halfW, f, std::max(1.2f, 0.8f + 1.4f * s),
+                     UnityEngine::Color(0.55f, 1.0f, 1.0f, 1.0f), 0.95f);
         }
     }
 
@@ -2064,27 +2064,23 @@ void drawMapDetailTexture(float cur) {
         float rad = std::max(1.5f, std::min(hw, hh) * 0.34f);
         bool bomb = note->color == 2;
         if (bomb) {
-            fillRoundRect(px0, py0, hw + 2.6f, hh + 2.6f, rad + 2.0f, UnityEngine::Color(0.55f, 0.45f, 0.12f, 1.0f), 0.32f);
+            fillRoundRect(px0, py0, hw + 1.2f, hh + 1.2f, rad + 1.0f, UnityEngine::Color(0.06f, 0.05f, 0.03f, 1.0f), 0.85f);
             fillRoundRect(px0, py0, hw, hh, rad, UnityEngine::Color(0.98f, 0.86f, 0.25f, 1.0f), 0.98f);
             float dot = std::max(1.6f, std::min(hw, hh) * 0.30f);
             fillRoundRect(px0, py0, dot, dot, dot, UnityEngine::Color(0.16f, 0.13f, 0.06f, 1.0f), 0.88f);
             continue;
         }
         bool blue = note->color == 1;
-        UnityEngine::Color glow = blue ? UnityEngine::Color(0.10f, 0.32f, 0.80f, 1.0f)
-                                       : UnityEngine::Color(0.78f, 0.10f, 0.16f, 1.0f);
         UnityEngine::Color core = blue ? UnityEngine::Color(0.22f, 0.55f, 1.0f, 1.0f)
                                        : UnityEngine::Color(1.0f, 0.22f, 0.28f, 1.0f);
-        fillRoundRect(px0, py0, hw + 2.8f, hh + 2.8f, rad + 2.2f, glow, 0.34f);
+        fillRoundRect(px0, py0, hw + 1.2f, hh + 1.2f, rad + 1.0f, UnityEngine::Color(0.05f, 0.05f, 0.10f, 1.0f), 0.85f);
         fillRoundRect(px0, py0, hw, hh, rad, core, 0.98f);
-        drawLine(px0 - hw * 0.55f, py0 + hh * 0.62f, px0 + hw * 0.55f, py0 + hh * 0.62f,
-                 std::max(1.0f, hh * 0.14f), UnityEngine::Color(1.0f, 1.0f, 1.0f, 1.0f), 0.28f);
         float arrowSize = std::min(hw, hh) * 0.62f;
         if (arrowSize < 2.0f) arrowSize = 2.0f;
         drawArrow(px0, py0, note->direction, arrowSize, UnityEngine::Color(1.0f, 0.97f, 0.90f, 1.0f));
     }
 
-    // Rounded corners + neon frame.
+    // Rounded corners + thin neon frame.
     const float rad = 8.0f;
     const float fcx = static_cast<float>(W - 1) * 0.5f;
     const float fcy = static_cast<float>(H - 1) * 0.5f;
@@ -2107,12 +2103,10 @@ void drawMapDetailTexture(float cur) {
                 continue;
             }
             float inside = -q;
-            if (inside < 2.2f) {
+            if (inside < 1.6f) {
                 auto base = neonGradient(static_cast<float>(x) / static_cast<float>(W - 1));
-                float border = inside < 1.4f ? 1.0f : 1.0f - (inside - 1.4f) / 0.8f;
-                float glow = std::exp(-inside * 0.35f) * 0.22f;
-                float a = border * 0.95f;
-                if (glow > a) a = glow;
+                float border = inside < 1.0f ? 1.0f : 1.0f - (inside - 1.0f) / 0.6f;
+                float a = border * 0.85f;
                 c.r = c.r * (1.0f - a) + base.r * a;
                 c.g = c.g * (1.0f - a) + base.g * a;
                 c.b = c.b * (1.0f - a) + base.b * a;
@@ -2124,12 +2118,134 @@ void drawMapDetailTexture(float cur) {
     gMapDetailTexture->Apply();
 }
 
+// Full song overview strip: every note in the song from start to end with a playhead.
+void drawMapOverviewTexture(float cur) {
+    if (!gMapOverviewTexture) return;
+    const int W = kMapOverviewW;
+    const int H = kMapOverviewH;
+    auto colors = ArrayW<UnityEngine::Color>(static_cast<il2cpp_array_size_t>(W * H));
+    for (int y = 0; y < H; ++y) {
+        float fy = static_cast<float>(y) / static_cast<float>(H - 1);
+        for (int x = 0; x < W; ++x) {
+            colors[y * W + x] = UnityEngine::Color(0.035f + 0.015f * fy, 0.055f + 0.025f * fy,
+                                                   0.110f + 0.035f * fy, 1.0f);
+        }
+    }
+    auto blend = [&](int x, int y, const UnityEngine::Color& c, float a) {
+        if (x < 0 || x >= W || y < 0 || y >= H) return;
+        if (a <= 0.0f) return;
+        if (a > 1.0f) a = 1.0f;
+        auto& dst = colors[y * W + x];
+        dst.r = dst.r * (1.0f - a) + c.r * a;
+        dst.g = dst.g * (1.0f - a) + c.g * a;
+        dst.b = dst.b * (1.0f - a) + c.b * a;
+        dst.a = 1.0f;
+    };
+    auto fillRect = [&](int x0, int y0, int x1, int y1, const UnityEngine::Color& c, float a) {
+        if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
+        if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) blend(x, y, c, a);
+    };
+    float len = previewSongLength();
+    if (!std::isfinite(len) || len < 1.0f) {
+        len = 0.0f;
+        for (const auto& note : gMapNotes) {
+            if (std::isfinite(note.time) && note.time > len) len = note.time;
+        }
+        for (const auto& wall : gMapWalls) {
+            if (!std::isfinite(wall.time) || !std::isfinite(wall.duration)) continue;
+            float end = wall.time + wall.duration;
+            if (end > len) len = end;
+        }
+        if (len < 1.0f) len = 1.0f;
+    }
+    auto mapX = [&](float t) {
+        float p = t / len;
+        if (p < 0.0f) p = 0.0f;
+        if (p > 1.0f) p = 1.0f;
+        return 2.0f + p * static_cast<float>(W - 5);
+    };
+    // Walls as thin purple bars.
+    for (const auto& wall : gMapWalls) {
+        if (!std::isfinite(wall.time) || !std::isfinite(wall.duration)) continue;
+        float t0 = wall.time, t1 = wall.time + (wall.duration > 0.05f ? wall.duration : 0.05f);
+        if (t1 < 0.0f || t0 > len) continue;
+        int x0 = static_cast<int>(mapX(t0 > 0.0f ? t0 : 0.0f));
+        int x1 = static_cast<int>(mapX(t1 < len ? t1 : len));
+        if (x1 <= x0) x1 = x0 + 1;
+        fillRect(x0, 3, x1, H - 4, UnityEngine::Color(0.62f, 0.32f, 0.95f, 1.0f), 0.20f);
+    }
+    // Soft window marker for the 3D view range.
+    {
+        int xa = static_cast<int>(mapX(cur - kMapDetailPast));
+        int xb = static_cast<int>(mapX(cur + kMapDetailAhead));
+        if (xb <= xa) xb = xa + 1;
+        fillRect(xa, 2, xb, H - 3, UnityEngine::Color(0.35f, 0.95f, 1.0f, 1.0f), 0.10f);
+    }
+    // Notes: red and blue blocks by row, yellow bombs.
+    for (const auto& note : gMapNotes) {
+        if (!std::isfinite(note.time)) continue;
+        if (note.time < 0.0f || note.time > len) continue;
+        int x = static_cast<int>(mapX(note.time));
+        int row = note.row;
+        if (row < 0) row = 0;
+        if (row > 2) row = 2;
+        int cy = 5 + row * 7;
+        if (note.color == 2) fillRect(x - 1, cy - 1, x + 1, cy + 1, UnityEngine::Color(0.98f, 0.86f, 0.25f, 1.0f), 0.95f);
+        else if (note.color == 1) fillRect(x - 1, cy - 2, x + 1, cy + 2, UnityEngine::Color(0.28f, 0.58f, 1.0f, 1.0f), 0.95f);
+        else fillRect(x - 1, cy - 2, x + 1, cy + 2, UnityEngine::Color(1.0f, 0.25f, 0.32f, 1.0f), 0.95f);
+    }
+    // Playhead line at the current time.
+    {
+        int x = static_cast<int>(mapX(cur));
+        fillRect(x - 1, 2, x + 1, H - 3, UnityEngine::Color(0.35f, 0.95f, 1.0f, 1.0f), 0.25f);
+        fillRect(x, 2, x, H - 3, UnityEngine::Color(0.55f, 1.0f, 1.0f, 1.0f), 0.95f);
+    }
+    // Rounded corners and thin border.
+    const float rad = 4.0f;
+    const float fcx = static_cast<float>(W - 1) * 0.5f;
+    const float fcy = static_cast<float>(H - 1) * 0.5f;
+    const float fhx = fcx - rad;
+    const float fhy = fcy - rad;
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            float dx = std::fabs(static_cast<float>(x) - fcx) - fhx;
+            float dy = std::fabs(static_cast<float>(y) - fcy) - fhy;
+            float ox = dx > 0.0f ? dx : 0.0f;
+            float oy = dy > 0.0f ? dy : 0.0f;
+            float q = std::sqrt(ox * ox + oy * oy) + std::min(std::max(dx, dy), 0.0f) - rad;
+            auto& c = colors[y * W + x];
+            if (q >= 1.0f) {
+                c.a = 0.0f;
+                continue;
+            }
+            if (q > 0.0f) {
+                c.a = 1.0f - q;
+                continue;
+            }
+            float inside = -q;
+            if (inside < 1.4f) {
+                auto base = neonGradient(static_cast<float>(x) / static_cast<float>(W - 1));
+                float a = inside < 0.9f ? 0.75f : 0.75f * (1.0f - (inside - 0.9f) / 0.5f);
+                c.r = c.r * (1.0f - a) + base.r * a;
+                c.g = c.g * (1.0f - a) + base.g * a;
+                c.b = c.b * (1.0f - a) + base.b * a;
+            }
+            c.a = 1.0f;
+        }
+    }
+    gMapOverviewTexture->SetPixels(colors);
+    gMapOverviewTexture->Apply();
+}
+
 void updateMapDetail(float time, bool force) {
     if (!gMapScreenActive || !gMapDetailTexture) return;
     if (!std::isfinite(time) || time < 0.0f) time = 0.0f;
     if (!force && std::fabs(time - gMapDetailLastTime) < 0.08f) return;
     gMapDetailLastTime = time;
     drawMapDetailTexture(time);
+    drawMapOverviewTexture(time);
     if (gMapDetailHeader) {
         gMapDetailHeader->set_text(StringW("BEAT MAP  " + formatTime(time) + " / " + formatTime(previewSongLength())));
     }
@@ -2163,6 +2279,11 @@ void hideMapDetailScreen() {
         if (tex) UnityEngine::Object::Destroy(tex);
         gMapDetailTexture = nullptr;
     }
+    if (gMapOverviewTexture) {
+        auto* otex = alive(gMapOverviewTexture);
+        if (otex) UnityEngine::Object::Destroy(otex);
+        gMapOverviewTexture = nullptr;
+    }
     if (gMapScreen) {
         auto* screen = alive(gMapScreen);
         if (screen) {
@@ -2194,7 +2315,7 @@ void setupMapDetailScreen() {
         }
     }
 
-    const UnityEngine::Vector2 mapSize(42.0f, 76.0f);
+    const UnityEngine::Vector2 mapSize(42.0f, 82.0f);
     auto* mapScreen = alive(gMapScreen);
     bool newScreen = false;
     if (!mapScreen) {
@@ -2250,6 +2371,11 @@ void setupMapDetailScreen() {
         if (oldTex) UnityEngine::Object::Destroy(oldTex);
         gMapDetailTexture = nullptr;
     }
+    if (gMapOverviewTexture) {
+        auto* oldOtex = alive(gMapOverviewTexture);
+        if (oldOtex) UnityEngine::Object::Destroy(oldOtex);
+        gMapOverviewTexture = nullptr;
+    }
 
     // Match the main panel background.
     if (bgTransform) {
@@ -2271,8 +2397,8 @@ void setupMapDetailScreen() {
     mapGo->SetActive(true);
 
     auto* header = BSML::Lite::CreateText(
-        BSML::Lite::TransformWrapper(mapTransform), StringW("BEAT MAP"), TMPro::FontStyles::Bold, 2.6f,
-        UnityEngine::Vector2(0.0f, 34.6f), UnityEngine::Vector2(38.0f, 3.6f));
+        BSML::Lite::TransformWrapper(mapTransform), StringW("BEAT MAP"), TMPro::FontStyles::Bold, 2.4f,
+        UnityEngine::Vector2(0.0f, 38.6f), UnityEngine::Vector2(38.0f, 3.2f));
     if (header) {
         header->set_alignment(TMPro::TextAlignmentOptions::Center);
         header->set_enableWordWrapping(false);
@@ -2296,14 +2422,46 @@ void setupMapDetailScreen() {
         infoLine += njsBuf;
     }
     auto* infoText = BSML::Lite::CreateText(
-        BSML::Lite::TransformWrapper(mapTransform), StringW(infoLine), TMPro::FontStyles::Normal, 2.3f,
-        UnityEngine::Vector2(0.0f, 30.9f), UnityEngine::Vector2(38.0f, 3.2f));
+        BSML::Lite::TransformWrapper(mapTransform), StringW(infoLine), TMPro::FontStyles::Normal, 2.0f,
+        UnityEngine::Vector2(0.0f, 35.5f), UnityEngine::Vector2(38.0f, 2.8f));
     if (infoText) {
         infoText->set_alignment(TMPro::TextAlignmentOptions::Center);
         infoText->set_enableWordWrapping(false);
         infoText->set_color(dim(kColorMuted));
         infoText->set_raycastTarget(false);
         gMapDetailInfoText = infoText;
+    }
+
+    // Full song overview strip above the 3D map view.
+    auto* otex = UnityEngine::Texture2D::New_ctor(kMapOverviewW, kMapOverviewH, UnityEngine::TextureFormat::RGBA32, false);
+    if (otex) {
+        otex->set_wrapMode(UnityEngine::TextureWrapMode::Clamp);
+        otex->set_filterMode(UnityEngine::FilterMode::Bilinear);
+        gMapOverviewTexture = otex;
+        auto components = ArrayW<System::Type*>(static_cast<il2cpp_array_size_t>(2));
+        components[0] = csTypeOf(UnityEngine::RectTransform*);
+        components[1] = csTypeOf(UnityEngine::UI::RawImage*);
+        auto* ovGo = UnityEngine::GameObject::New_ctor(StringW("MapOverviewImage"), components);
+        if (ovGo) {
+            ovGo->set_layer(5);
+            ovGo->get_transform()->SetParent(mapTransform, false);
+            auto* rect = ovGo->GetComponent<UnityEngine::RectTransform*>();
+            if (rect) {
+                rect->set_anchorMin(UnityEngine::Vector2(0.5f, 0.5f));
+                rect->set_anchorMax(UnityEngine::Vector2(0.5f, 0.5f));
+                rect->set_pivot(UnityEngine::Vector2(0.5f, 0.5f));
+                rect->set_anchoredPosition(UnityEngine::Vector2(0.0f, 30.6f));
+                rect->set_sizeDelta(UnityEngine::Vector2(38.0f, 6.0f));
+            }
+            auto* raw = ovGo->GetComponent<UnityEngine::UI::RawImage*>();
+            if (raw) {
+                raw->set_texture(otex);
+                raw->set_raycastTarget(false);
+                raw->set_color(textureTint());
+                useNoGlowMaterial(raw);
+            }
+            ovGo->SetActive(true);
+        }
     }
 
     auto* tex = UnityEngine::Texture2D::New_ctor(kMapDetailW, kMapDetailH, UnityEngine::TextureFormat::RGBA32, false);
@@ -2323,7 +2481,7 @@ void setupMapDetailScreen() {
                 rect->set_anchorMin(UnityEngine::Vector2(0.5f, 0.5f));
                 rect->set_anchorMax(UnityEngine::Vector2(0.5f, 0.5f));
                 rect->set_pivot(UnityEngine::Vector2(0.5f, 0.5f));
-                rect->set_anchoredPosition(UnityEngine::Vector2(0.0f, -4.2f));
+                rect->set_anchoredPosition(UnityEngine::Vector2(0.0f, -5.6f));
                 rect->set_sizeDelta(UnityEngine::Vector2(38.0f, 57.0f));
             }
             auto* raw = imgGo->GetComponent<UnityEngine::UI::RawImage*>();
