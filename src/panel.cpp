@@ -226,6 +226,7 @@ struct MapNote {
     float time = 0.0f;
     int lane = 0;
     int color = 0; // 0 red, 1 blue, 2 bomb
+    int direction = 8; // cut direction 0..7, 8 = any
 };
 struct MapWall {
     float time = 0.0f;
@@ -237,6 +238,7 @@ std::vector<MapNote> gMapNotes;
 std::vector<MapWall> gMapWalls;
 bool gHasMap = false;
 float gMapBpm = 0.0f;
+float gMapOffset = 0.0f;
 std::string gMapPreviewKey;
 constexpr int kMapTexW = 128;
 constexpr int kMapTexH = 384;
@@ -246,6 +248,16 @@ constexpr int kWaveTexH = 120;
 // Beat map preview strip at the top of the waveform bar (texture rows).
 constexpr int kNoteStripH = 40;
 constexpr float kPreviewBandSeconds = 10.0f;
+// Detailed beat map screen next to the main panel.
+constexpr int kMapDetailW = 192;
+constexpr int kMapDetailH = 288;
+constexpr float kMapDetailWindow = 16.0f;
+SafePtrUnity<BSML::FloatingScreen> gMapScreen;
+SafePtrUnity<UnityEngine::Texture2D> gMapDetailTexture;
+SafePtrUnity<HMUI::CurvedTextMeshPro> gMapDetailHeader;
+float gMapDetailLastTime = -1000.0f;
+float gMapScreenSide = 1.0f;
+bool gMapScreenActive = false;
 SafePtrUnity<UnityEngine::Texture2D> gMapTexture;
 SafePtrUnity<UnityEngine::Texture2D> gFrameTexture;
 SafePtrUnity<UnityEngine::Texture2D> gLineTexture;
@@ -295,6 +307,7 @@ struct ModSettings {
     bool showStatus = true;
     bool showPreview = true;
     bool showMapNotes = true;
+    bool showMapScreen = true;
     bool autoLeft = false;
     float autoHeight = 0.0f;
     float autoCloser = 1.25f;
@@ -566,6 +579,7 @@ void saveSettings() {
     out << "waveAnimate=" << flag(gSettings.waveAnimate) << '\n';
     out << "previewBand=" << gSettings.previewBand << '\n';
     out << "showMapNotes=" << flag(gSettings.showMapNotes) << '\n';
+    out << "showMapScreen=" << flag(gSettings.showMapScreen) << '\n';
     out << "waveTheme=" << gSettings.waveTheme << '\n';
     out << "autoDownload=" << flag(gSettings.autoDownload) << '\n';
     out << "lyricColor=" << hexColor(gSettings.lyricColor) << '\n';
@@ -855,12 +869,18 @@ int clampLane(double value) {
     return static_cast<int>(value);
 }
 
+int clampDirection(double value) {
+    if (!std::isfinite(value) || value < 0.0 || value > 8.0) return 8;
+    return static_cast<int>(value);
+}
+
 bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapNote>& notesOut,
-                     std::vector<MapWall>& wallsOut, float& bpmOut, std::string& fileOut) {
+                     std::vector<MapWall>& wallsOut, float& bpmOut, float& offsetOut, std::string& fileOut) {
     notesOut.clear();
     wallsOut.clear();
     fileOut.clear();
     bpmOut = 0.0f;
+    offsetOut = 0.0f;
     if (folder.empty()) return false;
 
     std::filesystem::path dir(folder);
@@ -959,15 +979,17 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
 
     forEachJsonObject(data, "colorNotes", [&](std::string_view obj) {
         if (notesOut.size() >= kMaxMapNotes) return;
-        double b = 0.0, x = 0.0, c = 0.0;
+        double b = 0.0, x = 0.0, c = 0.0, d = 8.0;
         if (!jsonFieldNumber(obj, "b", b)) return;
         jsonFieldNumber(obj, "x", x);
         jsonFieldNumber(obj, "c", c);
+        jsonFieldNumber(obj, "d", d);
         MapNote note;
         note.time = beatToSeconds(b);
         if (!validTime(note.time)) return;
         note.lane = clampLane(x);
         note.color = c >= 0.5 ? 1 : 0;
+        note.direction = clampDirection(d);
         notesOut.push_back(note);
     });
     forEachJsonObject(data, "bombNotes", [&](std::string_view obj) {
@@ -992,15 +1014,17 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
     });
     forEachJsonObject(data, "_notes", [&](std::string_view obj) {
         if (notesOut.size() >= kMaxMapNotes) return;
-        double t = 0.0, line = 0.0, type = 0.0;
+        double t = 0.0, line = 0.0, type = 0.0, dir = 8.0;
         if (!jsonFieldNumber(obj, "_time", t)) return;
         jsonFieldNumber(obj, "_lineIndex", line);
         jsonFieldNumber(obj, "_type", type);
+        jsonFieldNumber(obj, "_cutDirection", dir);
         MapNote note;
         note.time = beatToSeconds(t);
         if (!validTime(note.time)) return;
         note.lane = clampLane(line);
         note.color = type < 0.5 ? 0 : (type < 1.5 ? 1 : 2);
+        note.direction = clampDirection(dir);
         notesOut.push_back(note);
     });
     forEachJsonObject(data, "_obstacles", [&](std::string_view obj) {
@@ -1014,6 +1038,7 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
 
     fileOut = beatmapFile;
     bpmOut = static_cast<float>(bpm);
+    offsetOut = static_cast<float>(offset);
     return true;
 }
 
@@ -1032,19 +1057,22 @@ void loadMapPreviewFor(const std::string& folder, GlobalNamespace::PracticeViewC
     gMapNotes.clear();
     gMapWalls.clear();
     gMapBpm = 0.0f;
+    gMapOffset = 0.0f;
     if (folder.empty()) return;
     try {
         std::vector<MapNote> notes;
         std::vector<MapWall> walls;
         float bpm = 0.0f;
+        float offset = 0.0f;
         std::string file;
-        if (!loadBeatmapData(folder, difficulty, notes, walls, bpm, file)) {
+        if (!loadBeatmapData(folder, difficulty, notes, walls, bpm, offset, file)) {
             PaperLogger.info("Map preview: no beat map data (difficulty={})", difficulty);
             return;
         }
         gMapNotes = std::move(notes);
         gMapWalls = std::move(walls);
         gMapBpm = bpm;
+        gMapOffset = offset;
         gHasMap = !gMapNotes.empty();
         PaperLogger.info("Map preview: {} notes, {} walls (difficulty={}, file={})", gMapNotes.size(), gMapWalls.size(),
                          difficulty, file);
@@ -1052,6 +1080,8 @@ void loadMapPreviewFor(const std::string& folder, GlobalNamespace::PracticeViewC
         gHasMap = false;
         gMapNotes.clear();
         gMapWalls.clear();
+        gMapBpm = 0.0f;
+        gMapOffset = 0.0f;
         PaperLogger.warn("Map preview: beat map read failed");
     }
 }
@@ -1629,12 +1659,419 @@ void drawWaveTexture() {
     gMapTexture->Apply();
 }
 
+// Detailed beat map view: 4 lanes, beat grid, walls, notes with cut arrows,
+// bombs, and the playhead line at the current time.
+void drawMapDetailTexture(float cur) {
+    if (!gMapDetailTexture) return;
+    const int W = kMapDetailW;
+    const int H = kMapDetailH;
+    const float halfWindow = kMapDetailWindow * 0.5f;
+    const float start = cur - halfWindow;
+    const float end = cur + halfWindow;
+    auto colors = ArrayW<UnityEngine::Color>(static_cast<il2cpp_array_size_t>(W * H));
+    for (int y = 0; y < H; ++y) {
+        float fy = static_cast<float>(y) / static_cast<float>(H - 1);
+        for (int x = 0; x < W; ++x) {
+            int lane = (x * 4) / W;
+            float shade = (lane % 2 == 0) ? 0.0f : 1.0f;
+            colors[y * W + x] = UnityEngine::Color(0.018f + 0.010f * shade, 0.028f + 0.012f * shade,
+                                                   0.085f + 0.030f * shade + 0.020f * fy, 1.0f);
+        }
+    }
+    auto blend = [&](int x, int y, const UnityEngine::Color& c, float a) {
+        if (x < 0 || x >= W || y < 0 || y >= H) return;
+        if (a <= 0.0f) return;
+        if (a > 1.0f) a = 1.0f;
+        auto& dst = colors[y * W + x];
+        dst.r = dst.r * (1.0f - a) + c.r * a;
+        dst.g = dst.g * (1.0f - a) + c.g * a;
+        dst.b = dst.b * (1.0f - a) + c.b * a;
+        dst.a = 1.0f;
+    };
+    auto fillRect = [&](int x0, int y0, int x1, int y1, const UnityEngine::Color& c, float a) {
+        if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
+        if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) blend(x, y, c, a);
+    };
+    auto timeToY = [&](float t) { return static_cast<int>((end - t) / kMapDetailWindow * static_cast<float>(H - 1)); };
+
+    // Lane dividers.
+    for (int lane = 1; lane < 4; ++lane) {
+        int lx = (W * lane) / 4;
+        for (int y = 0; y < H; ++y) {
+            blend(lx - 1, y, UnityEngine::Color(0.35f, 0.55f, 1.0f, 1.0f), 0.18f);
+            blend(lx, y, UnityEngine::Color(0.35f, 0.55f, 1.0f, 1.0f), 0.42f);
+        }
+    }
+    // Beat grid. Brighter every 4 beats. Falls back to 1 second lines.
+    float bpm = gMapBpm;
+    if (std::isfinite(bpm) && bpm > 10.0f && bpm < 2000.0f) {
+        float period = 60.0f / bpm;
+        long long firstBeat = static_cast<long long>(std::floor((start - gMapOffset) / period));
+        for (int i = 0; i < 700; ++i) {
+            long long beatIndex = firstBeat + i;
+            float t = gMapOffset + static_cast<float>(beatIndex) * period;
+            if (t > end) break;
+            if (t < start) continue;
+            int y = timeToY(t);
+            float a = (beatIndex % 4 == 0) ? 0.22f : 0.075f;
+            for (int x = 2; x < W - 2; ++x) blend(x, y, UnityEngine::Color(0.45f, 0.68f, 1.0f, 1.0f), a);
+        }
+    } else {
+        int firstSec = static_cast<int>(std::floor(start));
+        for (int s = firstSec; s <= static_cast<int>(std::ceil(end)); ++s) {
+            int y = timeToY(static_cast<float>(s));
+            for (int x = 2; x < W - 2; ++x) blend(x, y, UnityEngine::Color(0.45f, 0.68f, 1.0f, 1.0f), 0.10f);
+        }
+    }
+    // Walls.
+    for (const auto& wall : gMapWalls) {
+        if (!std::isfinite(wall.time) || !std::isfinite(wall.duration)) continue;
+        float t0 = wall.time;
+        float t1 = wall.time + (wall.duration > 0.05f ? wall.duration : 0.05f);
+        if (t1 < start || t0 > end) continue;
+        float c0 = t0 > start ? t0 : start;
+        float c1 = t1 < end ? t1 : end;
+        int y0 = timeToY(c1);
+        int y1 = timeToY(c0);
+        int laneX = wall.x;
+        if (laneX < 0) laneX = 0;
+        if (laneX > 3) laneX = 3;
+        int wallW = wall.width;
+        if (wallW < 1) wallW = 1;
+        if (laneX + wallW > 4) wallW = 4 - laneX;
+        if (wallW < 1) wallW = 1;
+        int x0 = (laneX * W) / 4 + 3;
+        int x1 = ((laneX + wallW) * W) / 4 - 4;
+        if (x1 <= x0) x1 = x0 + 6;
+        fillRect(x0, y0, x1, y1, UnityEngine::Color(0.62f, 0.34f, 0.95f, 1.0f), 0.24f);
+        for (int y = y0; y <= y1; ++y) {
+            blend(x0, y, UnityEngine::Color(0.78f, 0.55f, 1.0f, 1.0f), 0.55f);
+            blend(x1, y, UnityEngine::Color(0.78f, 0.55f, 1.0f, 1.0f), 0.55f);
+        }
+    }
+    // Playhead line at the current time.
+    int playY = timeToY(cur);
+    for (int x = 2; x < W - 2; ++x) {
+        for (int d = -3; d <= 3; ++d) {
+            float a = (d == 0) ? 0.95f : ((d == -1 || d == 1) ? 0.35f : 0.12f);
+            blend(x, playY + d, UnityEngine::Color(0.35f, 0.95f, 1.0f, 1.0f), a);
+        }
+    }
+    // Small cut direction arrow drawn inside a note block.
+    auto drawArrow = [&](int cx, int cy, int dir, const UnityEngine::Color& color) {
+        switch (dir) {
+            case 0: // up
+                for (int i = -3; i <= 3; ++i) blend(cx, cy + i, color, 0.95f);
+                blend(cx - 2, cy - 1, color, 0.95f); blend(cx - 1, cy - 2, color, 0.95f);
+                blend(cx + 1, cy - 2, color, 0.95f); blend(cx + 2, cy - 1, color, 0.95f);
+                break;
+            case 1: // down
+                for (int i = -3; i <= 3; ++i) blend(cx, cy + i, color, 0.95f);
+                blend(cx - 2, cy + 1, color, 0.95f); blend(cx - 1, cy + 2, color, 0.95f);
+                blend(cx + 1, cy + 2, color, 0.95f); blend(cx + 2, cy + 1, color, 0.95f);
+                break;
+            case 2: // left
+                for (int i = -5; i <= 5; ++i) blend(cx + i, cy, color, 0.95f);
+                blend(cx - 3, cy - 2, color, 0.95f); blend(cx - 2, cy - 1, color, 0.95f);
+                blend(cx - 3, cy + 2, color, 0.95f); blend(cx - 2, cy + 1, color, 0.95f);
+                break;
+            case 3: // right
+                for (int i = -5; i <= 5; ++i) blend(cx + i, cy, color, 0.95f);
+                blend(cx + 3, cy - 2, color, 0.95f); blend(cx + 2, cy - 1, color, 0.95f);
+                blend(cx + 3, cy + 2, color, 0.95f); blend(cx + 2, cy + 1, color, 0.95f);
+                break;
+            case 4: // up-left
+                for (int i = -3; i <= 3; ++i) blend(cx + i, cy + i, color, 0.95f);
+                blend(cx - 2, cy - 3, color, 0.95f); blend(cx - 1, cy - 3, color, 0.95f);
+                blend(cx - 3, cy - 2, color, 0.95f); blend(cx - 3, cy - 1, color, 0.95f);
+                break;
+            case 5: // up-right
+                for (int i = -3; i <= 3; ++i) blend(cx + i, cy - i, color, 0.95f);
+                blend(cx + 2, cy - 3, color, 0.95f); blend(cx + 1, cy - 3, color, 0.95f);
+                blend(cx + 3, cy - 2, color, 0.95f); blend(cx + 3, cy - 1, color, 0.95f);
+                break;
+            case 6: // down-left
+                for (int i = -3; i <= 3; ++i) blend(cx + i, cy - i, color, 0.95f);
+                blend(cx - 2, cy + 3, color, 0.95f); blend(cx - 1, cy + 3, color, 0.95f);
+                blend(cx - 3, cy + 2, color, 0.95f); blend(cx - 3, cy + 1, color, 0.95f);
+                break;
+            case 7: // down-right
+                for (int i = -3; i <= 3; ++i) blend(cx + i, cy + i, color, 0.95f);
+                blend(cx + 2, cy + 3, color, 0.95f); blend(cx + 1, cy + 3, color, 0.95f);
+                blend(cx + 3, cy + 2, color, 0.95f); blend(cx + 3, cy + 1, color, 0.95f);
+                break;
+            default: // any direction: dot
+                for (int yy = -1; yy <= 1; ++yy)
+                    for (int xx = -1; xx <= 1; ++xx) blend(cx + xx, cy + yy, color, 0.95f);
+                break;
+        }
+    };
+    // Notes and bombs.
+    for (const auto& note : gMapNotes) {
+        if (!std::isfinite(note.time) || note.time < start || note.time > end) continue;
+        int lane = note.lane;
+        if (lane < 0) lane = 0;
+        if (lane > 3) lane = 3;
+        int cx = static_cast<int>((lane + 0.5f) * static_cast<float>(W) / 4.0f);
+        int cy = timeToY(note.time);
+        bool bomb = note.color == 2;
+        if (bomb) {
+            fillRect(cx - 8, cy - 5, cx + 8, cy + 5, UnityEngine::Color(0.55f, 0.48f, 0.20f, 1.0f), 0.32f);
+            fillRect(cx - 6, cy - 3, cx + 6, cy + 3, UnityEngine::Color(0.95f, 0.85f, 0.30f, 1.0f), 0.98f);
+            fillRect(cx - 2, cy - 1, cx + 2, cy + 1, UnityEngine::Color(0.15f, 0.12f, 0.06f, 1.0f), 0.85f);
+            continue;
+        }
+        bool blue = note.color == 1;
+        const UnityEngine::Color glow = blue ? UnityEngine::Color(0.15f, 0.38f, 0.80f, 1.0f)
+                                             : UnityEngine::Color(0.75f, 0.12f, 0.18f, 1.0f);
+        const UnityEngine::Color core = blue ? UnityEngine::Color(0.25f, 0.56f, 1.0f, 1.0f)
+                                             : UnityEngine::Color(1.0f, 0.25f, 0.30f, 1.0f);
+        int hw = 12;
+        int hh = 4;
+        fillRect(cx - hw - 2, cy - hh - 2, cx + hw + 2, cy + hh + 2, glow, 0.32f);
+        fillRect(cx - hw, cy - hh, cx + hw, cy + hh, core, 0.98f);
+        drawArrow(cx, cy, note.direction, UnityEngine::Color(1.0f, 0.96f, 0.88f, 1.0f));
+    }
+    // Rounded corners + neon frame.
+    const float rad = 8.0f;
+    const float fcx = static_cast<float>(W - 1) * 0.5f;
+    const float fcy = static_cast<float>(H - 1) * 0.5f;
+    const float fhx = fcx - rad;
+    const float fhy = fcy - rad;
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            float dx = std::fabs(static_cast<float>(x) - fcx) - fhx;
+            float dy = std::fabs(static_cast<float>(y) - fcy) - fhy;
+            float ox = dx > 0.0f ? dx : 0.0f;
+            float oy = dy > 0.0f ? dy : 0.0f;
+            float q = std::sqrt(ox * ox + oy * oy) + std::min(std::max(dx, dy), 0.0f) - rad;
+            auto& c = colors[y * W + x];
+            if (q >= 1.0f) {
+                c.a = 0.0f;
+                continue;
+            }
+            if (q > 0.0f) {
+                c.a = 1.0f - q;
+                continue;
+            }
+            float inside = -q;
+            if (inside < 2.2f) {
+                auto base = neonGradient(static_cast<float>(x) / static_cast<float>(W - 1));
+                float border = inside < 1.4f ? 1.0f : 1.0f - (inside - 1.4f) / 0.8f;
+                float glow = std::exp(-inside * 0.35f) * 0.22f;
+                float a = border * 0.95f;
+                if (glow > a) a = glow;
+                c.r = c.r * (1.0f - a) + base.r * a;
+                c.g = c.g * (1.0f - a) + base.g * a;
+                c.b = c.b * (1.0f - a) + base.b * a;
+            }
+            c.a = 1.0f;
+        }
+    }
+    gMapDetailTexture->SetPixels(colors);
+    gMapDetailTexture->Apply();
+}
+
+void updateMapDetail(float time, bool force) {
+    if (!gMapScreenActive || !gMapDetailTexture) return;
+    if (!std::isfinite(time) || time < 0.0f) time = 0.0f;
+    if (!force && std::fabs(time - gMapDetailLastTime) < 0.08f) return;
+    gMapDetailLastTime = time;
+    drawMapDetailTexture(time);
+    if (gMapDetailHeader) {
+        gMapDetailHeader->set_text(StringW("BEAT MAP  " + formatTime(time) + " / " + formatTime(previewSongLength())));
+    }
+}
+
+void updateMapScreenPose() {
+    if (!gMapScreenActive) return;
+    auto* mapScreen = alive(gMapScreen);
+    auto* mainScreen = alive(gScreen);
+    if (!mapScreen || !mainScreen) return;
+    auto mainT = mainScreen->get_transform();
+    auto mapT = mapScreen->get_transform();
+    if (!mainT || !mapT) return;
+    float scale = 0.02f * clampFloat(gSettings.scale, 0.4f, 2.0f, 1.0f);
+    // Main panel half width 50 units, gap 5 units, map half width 21 units.
+    float offsetX = (50.0f + 5.0f + 21.0f) * scale * gMapScreenSide;
+    UnityEngine::Vector3 pos = UnityEngine::Vector3::op_Addition(
+        mainT->get_position(), UnityEngine::Vector3::op_Multiply(mainT->get_right(), offsetX));
+    mapT->set_position(pos);
+    mapT->set_rotation(mainT->get_rotation());
+    mapT->set_localScale(UnityEngine::Vector3(scale, scale, scale));
+}
+
+void hideMapDetailScreen() {
+    gMapScreenActive = false;
+    gMapDetailHeader = nullptr;
+    gMapDetailLastTime = -1000.0f;
+    if (gMapDetailTexture) {
+        auto* tex = alive(gMapDetailTexture);
+        if (tex) UnityEngine::Object::Destroy(tex);
+        gMapDetailTexture = nullptr;
+    }
+    if (gMapScreen) {
+        auto* screen = alive(gMapScreen);
+        if (screen) {
+            auto go = screen->get_gameObject();
+            if (go) go->SetActive(false);
+        }
+    }
+}
+
+void setupMapDetailScreen() {
+    auto* mainScreen = alive(gScreen);
+    if (!gSettings.showMapScreen || !gHasMap || gMapNotes.empty() || !gPanelVisible || !mainScreen) {
+        hideMapDetailScreen();
+        return;
+    }
+    auto mainT = mainScreen->get_transform();
+    if (!mainT) {
+        hideMapDetailScreen();
+        return;
+    }
+    // Put the map screen on the side of the lyrics panel that faces the view center.
+    gMapScreenSide = 1.0f;
+    auto camera = UnityEngine::Camera::get_main();
+    if (camera) {
+        auto camT = camera->get_transform();
+        if (camT) {
+            UnityEngine::Vector3 rel = UnityEngine::Vector3::op_Subtraction(mainT->get_position(), camT->get_position());
+            if (UnityEngine::Vector3::Dot(rel, camT->get_right()) > 0.15f) gMapScreenSide = -1.0f;
+        }
+    }
+
+    const UnityEngine::Vector2 mapSize(42.0f, 70.0f);
+    auto* mapScreen = alive(gMapScreen);
+    bool newScreen = false;
+    if (!mapScreen) {
+        float scale = 0.02f * clampFloat(gSettings.scale, 0.4f, 2.0f, 1.0f);
+        float offsetX = (50.0f + 5.0f + 21.0f) * scale * gMapScreenSide;
+        UnityEngine::Vector3 pos = UnityEngine::Vector3::op_Addition(
+            mainT->get_position(), UnityEngine::Vector3::op_Multiply(mainT->get_right(), offsetX));
+        mapScreen = BSML::Lite::CreateFloatingScreen(mapSize, pos, mainT->get_rotation().get_eulerAngles(), 0.0f, true, false,
+                                                     BSML::Side::Full);
+        if (!mapScreen) {
+            PaperLogger.warn("Could not create the beat map screen");
+            return;
+        }
+        auto createdGo = mapScreen->get_gameObject();
+        if (!createdGo) return;
+        createdGo->set_name(StringW("LyricPracticeMapScreen"));
+        gMapScreen = mapScreen;
+        newScreen = true;
+    }
+    auto mapGo = mapScreen->get_gameObject();
+    auto mapTransform = mapScreen->get_transform();
+    if (!mapGo || !mapTransform) {
+        hideMapDetailScreen();
+        return;
+    }
+
+    // Remove old UI children, but keep the BSML background ("bg").
+    auto bgTransform = mapTransform->Find(StringW("bg"));
+    UnityEngine::GameObject* bgGo = bgTransform ? bgTransform->get_gameObject() : nullptr;
+    {
+        std::vector<UnityW<UnityEngine::Transform>> stale;
+        int childCount = mapTransform->get_childCount();
+        for (int i = 0; i < childCount; ++i) {
+            auto child = mapTransform->GetChild(i);
+            if (!child) continue;
+            auto childGo = child->get_gameObject();
+            if (childGo && bgGo && childGo.unsafePtr() == bgGo) continue;
+            stale.push_back(child);
+        }
+        for (auto& child : stale) {
+            if (!child) continue;
+            auto childGo = child->get_gameObject();
+            if (childGo) {
+                childGo->SetActive(false);
+                UnityEngine::Object::Destroy(childGo);
+            }
+        }
+    }
+    gMapDetailHeader = nullptr;
+    if (gMapDetailTexture) {
+        auto* oldTex = alive(gMapDetailTexture);
+        if (oldTex) UnityEngine::Object::Destroy(oldTex);
+        gMapDetailTexture = nullptr;
+    }
+
+    // Match the main panel background.
+    if (bgTransform) {
+        auto* bgImage = bgTransform->GetComponent<HMUI::ImageView*>();
+        if (bgImage) {
+            float opacity = clampFloat(gSettings.bgOpacity, 0.0f, 1.0f, 0.97f);
+            bgImage->set_gradient(true);
+            bgImage->set_color(dim(UnityEngine::Color(1.0f, 1.0f, 1.0f, opacity)));
+            bgImage->set_color0(dim(UnityEngine::Color(gSettings.bgColor0.r, gSettings.bgColor0.g, gSettings.bgColor0.b, opacity)));
+            bgImage->set_color1(dim(UnityEngine::Color(gSettings.bgColor1.r, gSettings.bgColor1.g, gSettings.bgColor1.b, opacity)));
+            bgImage->set_raycastTarget(false);
+        }
+    }
+
+    auto* mapRect = mapTransform->GetComponent<UnityEngine::RectTransform*>();
+    if (mapRect) mapRect->set_sizeDelta(mapSize);
+    gMapScreenActive = true;
+    updateMapScreenPose();
+    mapGo->SetActive(true);
+
+    auto* header = BSML::Lite::CreateText(
+        BSML::Lite::TransformWrapper(mapTransform), StringW("BEAT MAP"), TMPro::FontStyles::Bold, 2.7f,
+        UnityEngine::Vector2(0.0f, 30.6f), UnityEngine::Vector2(38.0f, 3.8f));
+    if (header) {
+        header->set_alignment(TMPro::TextAlignmentOptions::Center);
+        header->set_enableWordWrapping(false);
+        header->set_color(dim(gSettings.accentA));
+        header->set_raycastTarget(false);
+        gMapDetailHeader = header;
+    }
+
+    auto* tex = UnityEngine::Texture2D::New_ctor(kMapDetailW, kMapDetailH, UnityEngine::TextureFormat::RGBA32, false);
+    if (tex) {
+        tex->set_wrapMode(UnityEngine::TextureWrapMode::Clamp);
+        tex->set_filterMode(UnityEngine::FilterMode::Bilinear);
+        gMapDetailTexture = tex;
+        auto components = ArrayW<System::Type*>(static_cast<il2cpp_array_size_t>(2));
+        components[0] = csTypeOf(UnityEngine::RectTransform*);
+        components[1] = csTypeOf(UnityEngine::UI::RawImage*);
+        auto* imgGo = UnityEngine::GameObject::New_ctor(StringW("MapDetailImage"), components);
+        if (imgGo) {
+            imgGo->set_layer(5);
+            imgGo->get_transform()->SetParent(mapTransform, false);
+            auto* rect = imgGo->GetComponent<UnityEngine::RectTransform*>();
+            if (rect) {
+                rect->set_anchorMin(UnityEngine::Vector2(0.5f, 0.5f));
+                rect->set_anchorMax(UnityEngine::Vector2(0.5f, 0.5f));
+                rect->set_pivot(UnityEngine::Vector2(0.5f, 0.5f));
+                rect->set_anchoredPosition(UnityEngine::Vector2(0.0f, -2.6f));
+                rect->set_sizeDelta(UnityEngine::Vector2(38.0f, 57.0f));
+            }
+            auto* raw = imgGo->GetComponent<UnityEngine::UI::RawImage*>();
+            if (raw) {
+                raw->set_texture(tex);
+                raw->set_raycastTarget(false);
+                raw->set_color(textureTint());
+                useNoGlowMaterial(raw);
+            }
+            imgGo->SetActive(true);
+        }
+    }
+    if (newScreen) PaperLogger.info("Beat map screen created");
+    float startTime = gMapCenter < 0.0f ? 0.0f : gMapCenter;
+    gMapDetailLastTime = -1000.0f;
+    updateMapDetail(startTime, true);
+}
+
 void setWaveTime(float time, float minStep) {
     if (time < 0.0f) time = 0.0f;
     if (minStep > 0.0f && std::fabs(time - gMapCenter) < minStep) return;
     gMapCenter = time;
     updatePreviewLabel(time);
     if (gMapTexture) drawWaveTexture();
+    updateMapDetail(time, false);
 }
 
 void updatePreviewHint() {
@@ -1889,6 +2326,7 @@ void repairBasePracticeTiming() {
 }
 
 void pollPreview() {
+    updateMapScreenPose();
     if (gSettings.showPreview) pollWaveform();
     repairBasePracticeTiming();
     auto* controller = alive(gController);
@@ -2243,6 +2681,7 @@ void loadSettings() {
         else if (key == "waveAnimate") gSettings.waveAnimate = readFlag(value);
         else if (key == "previewBand") { if (parseSettingFloat(value, parsed)) gSettings.previewBand = parsed; }
         else if (key == "showMapNotes") gSettings.showMapNotes = readFlag(value);
+        else if (key == "showMapScreen") gSettings.showMapScreen = readFlag(value);
         else if (key == "waveTheme") { if (parseSettingFloat(value, parsed)) gSettings.waveTheme = static_cast<int>(parsed); }
         else if (key == "autoDownload") gSettings.autoDownload = readFlag(value);
         else if (key == "lyricColor") parseHexColor(value, gSettings.lyricColor);
@@ -2498,6 +2937,11 @@ void buildGameplaySetupTab() {
     });
     addToggle("Show beat map notes", gSettings.showMapNotes, [](bool v) {
         gSettings.showMapNotes = v;
+        saveSettings();
+        refreshPanelLive();
+    });
+    addToggle("Show detailed beat map screen", gSettings.showMapScreen, [](bool v) {
+        gSettings.showMapScreen = v;
         saveSettings();
         refreshPanelLive();
     });
@@ -3186,6 +3630,7 @@ void showPracticeMenuLyrics(const std::string& songName, const std::string& song
     float startNow = 0.0f;
     if (controller && controller->____practiceSettings) startNow = controller->____practiceSettings->get_startSongTime();
     setWaveTime(startNow, 0.0f);
+    setupMapDetailScreen();
 
     if (!gHasLyrics && gSettings.autoDownload && !gSongName.empty()) {
         std::string key = gSongFolder + "|" + gSongName;
@@ -3249,6 +3694,7 @@ void hidePracticeMenuLyrics() {
             if (go) go->SetActive(false);
         }
     }
+    hideMapDetailScreen();
     gPanelVisible = false;
     gHeaderText = nullptr;
     gStatusText = nullptr;
