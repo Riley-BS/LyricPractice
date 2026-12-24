@@ -9,7 +9,7 @@
     <Nullable>disable</Nullable>
     <AssemblyName>LyricPractice</AssemblyName>
     <RootNamespace>LyricPractice</RootNamespace>
-    <Version>0.1.11</Version>
+    <Version>0.1.12</Version>
     <GameVersion>1.40.8</GameVersion>
     <DebugType>portable</DebugType>
     <OutputPath>bin\$(Configuration)\</OutputPath>

@@ -239,6 +239,7 @@ std::vector<MapWall> gMapWalls;
 bool gHasMap = false;
 float gMapBpm = 0.0f;
 float gMapOffset = 0.0f;
+float gMapNjs = 0.0f;
 std::string gMapPreviewKey;
 constexpr int kMapTexW = 128;
 constexpr int kMapTexH = 384;
@@ -255,6 +256,7 @@ constexpr float kMapDetailWindow = 16.0f;
 SafePtrUnity<BSML::FloatingScreen> gMapScreen;
 SafePtrUnity<UnityEngine::Texture2D> gMapDetailTexture;
 SafePtrUnity<HMUI::CurvedTextMeshPro> gMapDetailHeader;
+SafePtrUnity<HMUI::CurvedTextMeshPro> gMapDetailInfoText;
 float gMapDetailLastTime = -1000.0f;
 float gMapScreenSide = 1.0f;
 bool gMapScreenActive = false;
@@ -875,12 +877,14 @@ int clampDirection(double value) {
 }
 
 bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapNote>& notesOut,
-                     std::vector<MapWall>& wallsOut, float& bpmOut, float& offsetOut, std::string& fileOut) {
+                     std::vector<MapWall>& wallsOut, float& bpmOut, float& offsetOut, float& njsOut,
+                     std::string& fileOut) {
     notesOut.clear();
     wallsOut.clear();
     fileOut.clear();
     bpmOut = 0.0f;
     offsetOut = 0.0f;
+    njsOut = 0.0f;
     if (folder.empty()) return false;
 
     std::filesystem::path dir(folder);
@@ -888,7 +892,7 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
     if (info.empty()) info = readWholeFileLimited(dir / "info.dat", 4 * 1024 * 1024);
     if (info.empty()) return false;
 
-    double bpm = 0.0, offset = 0.0;
+    double bpm = 0.0, offset = 0.0, njs = 0.0;
     if (!jsonFieldNumber(info, "_beatsPerMinute", bpm)) jsonFieldNumber(info, "bpm", bpm);
     jsonFieldNumber(info, "_songTimeOffset", offset);
     if (!std::isfinite(bpm) || !(bpm > 10.0) || !(bpm < 2000.0)) return false;
@@ -913,6 +917,10 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
                 return;
             if (isStandard || beatmapFile.empty()) {
                 beatmapFile = file;
+                double n = 0.0;
+                if (jsonFieldNumber(mapObj, "_noteJumpMovementSpeed", n) || jsonFieldNumber(mapObj, "noteJumpSpeed", n) ||
+                    jsonFieldNumber(mapObj, "noteJumpMovementSpeed", n))
+                    njs = n;
                 if (isStandard) standardFound = true;
             }
         });
@@ -936,6 +944,10 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
             bool isStandard = characteristic.empty() || characteristic == "Standard";
             if (isStandard || beatmapFile.empty()) {
                 beatmapFile = file;
+                double n = 0.0;
+                if (jsonFieldNumber(mapObj, "noteJumpSpeed", n) || jsonFieldNumber(mapObj, "_noteJumpMovementSpeed", n) ||
+                    jsonFieldNumber(mapObj, "noteJumpMovementSpeed", n))
+                    njs = n;
                 if (isStandard) standardFound = true;
             }
         });
@@ -1039,6 +1051,7 @@ bool loadBeatmapData(const std::string& folder, int difficulty, std::vector<MapN
     fileOut = beatmapFile;
     bpmOut = static_cast<float>(bpm);
     offsetOut = static_cast<float>(offset);
+    njsOut = (std::isfinite(njs) && njs > 0.1 && njs < 200.0) ? static_cast<float>(njs) : 0.0f;
     return true;
 }
 
@@ -1058,14 +1071,16 @@ void loadMapPreviewFor(const std::string& folder, GlobalNamespace::PracticeViewC
     gMapWalls.clear();
     gMapBpm = 0.0f;
     gMapOffset = 0.0f;
+    gMapNjs = 0.0f;
     if (folder.empty()) return;
     try {
         std::vector<MapNote> notes;
         std::vector<MapWall> walls;
         float bpm = 0.0f;
         float offset = 0.0f;
+        float njs = 0.0f;
         std::string file;
-        if (!loadBeatmapData(folder, difficulty, notes, walls, bpm, offset, file)) {
+        if (!loadBeatmapData(folder, difficulty, notes, walls, bpm, offset, njs, file)) {
             PaperLogger.info("Map preview: no beat map data (difficulty={})", difficulty);
             return;
         }
@@ -1073,15 +1088,17 @@ void loadMapPreviewFor(const std::string& folder, GlobalNamespace::PracticeViewC
         gMapWalls = std::move(walls);
         gMapBpm = bpm;
         gMapOffset = offset;
+        gMapNjs = njs;
         gHasMap = !gMapNotes.empty();
-        PaperLogger.info("Map preview: {} notes, {} walls (difficulty={}, file={})", gMapNotes.size(), gMapWalls.size(),
-                         difficulty, file);
+        PaperLogger.info("Map preview: {} notes, {} walls (difficulty={}, bpm={:.1f}, njs={:.1f}, file={})",
+                         gMapNotes.size(), gMapWalls.size(), difficulty, bpm, njs, file);
     } catch (...) {
         gHasMap = false;
         gMapNotes.clear();
         gMapWalls.clear();
         gMapBpm = 0.0f;
         gMapOffset = 0.0f;
+        gMapNjs = 0.0f;
         PaperLogger.warn("Map preview: beat map read failed");
     }
 }
@@ -1906,6 +1923,7 @@ void updateMapScreenPose() {
 void hideMapDetailScreen() {
     gMapScreenActive = false;
     gMapDetailHeader = nullptr;
+    gMapDetailInfoText = nullptr;
     gMapDetailLastTime = -1000.0f;
     if (gMapDetailTexture) {
         auto* tex = alive(gMapDetailTexture);
@@ -1943,7 +1961,7 @@ void setupMapDetailScreen() {
         }
     }
 
-    const UnityEngine::Vector2 mapSize(42.0f, 70.0f);
+    const UnityEngine::Vector2 mapSize(42.0f, 76.0f);
     auto* mapScreen = alive(gMapScreen);
     bool newScreen = false;
     if (!mapScreen) {
@@ -1993,6 +2011,7 @@ void setupMapDetailScreen() {
         }
     }
     gMapDetailHeader = nullptr;
+    gMapDetailInfoText = nullptr;
     if (gMapDetailTexture) {
         auto* oldTex = alive(gMapDetailTexture);
         if (oldTex) UnityEngine::Object::Destroy(oldTex);
@@ -2019,14 +2038,39 @@ void setupMapDetailScreen() {
     mapGo->SetActive(true);
 
     auto* header = BSML::Lite::CreateText(
-        BSML::Lite::TransformWrapper(mapTransform), StringW("BEAT MAP"), TMPro::FontStyles::Bold, 2.7f,
-        UnityEngine::Vector2(0.0f, 30.6f), UnityEngine::Vector2(38.0f, 3.8f));
+        BSML::Lite::TransformWrapper(mapTransform), StringW("BEAT MAP"), TMPro::FontStyles::Bold, 2.6f,
+        UnityEngine::Vector2(0.0f, 34.6f), UnityEngine::Vector2(38.0f, 3.6f));
     if (header) {
         header->set_alignment(TMPro::TextAlignmentOptions::Center);
         header->set_enableWordWrapping(false);
         header->set_color(dim(gSettings.accentA));
         header->set_raycastTarget(false);
         gMapDetailHeader = header;
+    }
+
+    // BPM and NJS line under the header.
+    char bpmBuf[32] = {};
+    if (std::isfinite(gMapBpm) && gMapBpm > 0.0f) {
+        if (std::fabs(gMapBpm - std::round(gMapBpm)) < 0.05f) std::snprintf(bpmBuf, sizeof(bpmBuf), "%.0f", gMapBpm);
+        else std::snprintf(bpmBuf, sizeof(bpmBuf), "%.1f", gMapBpm);
+    }
+    std::string infoLine = std::string("BPM ") + (bpmBuf[0] ? bpmBuf : "-");
+    if (std::isfinite(gMapNjs) && gMapNjs > 0.01f) {
+        char njsBuf[32] = {};
+        if (std::fabs(gMapNjs - std::round(gMapNjs)) < 0.05f) std::snprintf(njsBuf, sizeof(njsBuf), "%.0f", gMapNjs);
+        else std::snprintf(njsBuf, sizeof(njsBuf), "%.1f", gMapNjs);
+        infoLine += "   NJS ";
+        infoLine += njsBuf;
+    }
+    auto* infoText = BSML::Lite::CreateText(
+        BSML::Lite::TransformWrapper(mapTransform), StringW(infoLine), TMPro::FontStyles::Normal, 2.3f,
+        UnityEngine::Vector2(0.0f, 30.9f), UnityEngine::Vector2(38.0f, 3.2f));
+    if (infoText) {
+        infoText->set_alignment(TMPro::TextAlignmentOptions::Center);
+        infoText->set_enableWordWrapping(false);
+        infoText->set_color(dim(kColorMuted));
+        infoText->set_raycastTarget(false);
+        gMapDetailInfoText = infoText;
     }
 
     auto* tex = UnityEngine::Texture2D::New_ctor(kMapDetailW, kMapDetailH, UnityEngine::TextureFormat::RGBA32, false);
@@ -2046,7 +2090,7 @@ void setupMapDetailScreen() {
                 rect->set_anchorMin(UnityEngine::Vector2(0.5f, 0.5f));
                 rect->set_anchorMax(UnityEngine::Vector2(0.5f, 0.5f));
                 rect->set_pivot(UnityEngine::Vector2(0.5f, 0.5f));
-                rect->set_anchoredPosition(UnityEngine::Vector2(0.0f, -2.6f));
+                rect->set_anchoredPosition(UnityEngine::Vector2(0.0f, -4.2f));
                 rect->set_sizeDelta(UnityEngine::Vector2(38.0f, 57.0f));
             }
             auto* raw = imgGo->GetComponent<UnityEngine::UI::RawImage*>();
